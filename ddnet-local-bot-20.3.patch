@@ -611,7 +611,7 @@ new file mode 100644
 index 0000000..27a68e4
 --- /dev/null
 +++ b/src/game/client/components/local_bot.cpp
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,256 @@
 +#include "local_bot.h"
 +
 +#include <base/math.h>
