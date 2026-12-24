@@ -588,7 +588,7 @@ index fdefe64..97b4099 100644
  		Send = Send || (GameClient()->m_Snap.m_pLocalCharacter && GameClient()->m_Snap.m_pLocalCharacter->m_Weapon == WEAPON_NINJA && (m_aInputData[g_Config.m_ClDummy].m_Direction || m_aInputData[g_Config.m_ClDummy].m_Jump || m_aInputData[g_Config.m_ClDummy].m_Hook));
  	}
  
-+	// practice bot (LAN only), paused while chat or menu are open
++	// practice bot, paused while chat or menu are open
 +	if(m_aInputData[g_Config.m_ClDummy].m_PlayerFlags & PLAYERFLAG_PLAYING)
 +	{
 +		CNetObj_PlayerInput BotInput = m_aInputData[g_Config.m_ClDummy];
@@ -635,8 +635,7 @@ index 0000000..27a68e4
 +
 +bool CLocalBot::Allowed() const
 +{
-+	// localhost or private network only
-+	return Client()->State() == IClient::STATE_ONLINE && net_addr_is_local(&Client()->ServerAddress());
++	return Client()->State() == IClient::STATE_ONLINE;
 +}
 +
 +void CLocalBot::OnReset()
@@ -667,7 +666,7 @@ index 0000000..27a68e4
 +{
 +	if(!Allowed())
 +	{
-+		m_pStatus = "Заблокировано: только локальный сервер или LAN";
++		m_pStatus = "Заблокировано: нет подключения к серверу";
 +		return;
 +	}
 +	if(!Client()->RconAuthed())
@@ -690,7 +689,6 @@ index 0000000..27a68e4
 +
 +bool CLocalBot::Apply(CNetObj_PlayerInput *pInput)
 +{
-+	// Hard limit: never act on public servers.
 +	if(!g_Config.m_ClLocalBot || !Allowed())
 +	{
 +		m_Brain.Reset();
@@ -829,7 +827,7 @@ index 0000000..27a68e4
 +	if(Button(x + 20.0f, y + 297.0f, 320.0f, "Применить к ботам", false))
 +		ApplyBots();
 +
-+	TextRender()->Text(x + 20.0f, y + 340.0f, 11.0f, m_Blocked ? "Заблокировано: только локальный сервер или LAN" : m_pStatus);
++	TextRender()->Text(x + 20.0f, y + 340.0f, 11.0f, m_Blocked ? "Заблокировано: нет подключения к серверу" : m_pStatus);
 +	str_format(aBuf, sizeof(aBuf), "Режим: %s", BotModeName(g_Config.m_ClLocalBotMode));
 +	if(Button(x + 20.0f, y + 365.0f, 320.0f, aBuf, false))
 +		g_Config.m_ClLocalBotMode = (g_Config.m_ClLocalBotMode + 1) % NUM_BOTMODES;
@@ -887,7 +885,7 @@ index 0000000..1e14bf0
 +#include <game/client/component.h>
 +
 +// Practice sparring bot that drives the active tee.
-+// It only works on loopback / private network (LAN) servers.
++// It operates only while connected to a server.
 +class CLocalBot : public CComponent
 +{
 +public:
@@ -1013,7 +1011,7 @@ index 1efc771..bb1d0fa 100644
 +	if(DoButton_CheckBox(&s_Enabled, "Включить бота", Allowed && g_Config.m_ClLocalBot, &Row))
 +		g_Config.m_ClLocalBot = Allowed ? !g_Config.m_ClLocalBot : 0;
 +	NextRow();
-+	Ui()->DoLabel(&Row, Allowed ? "Локальный сервер: бота можно включить" : "Заблокировано: зайди на локальный сервер или в LAN", 12.0f, TEXTALIGN_ML);
++	Ui()->DoLabel(&Row, Allowed ? "Подключение активно: бота можно включить" : "Заблокировано: подключись к серверу", 12.0f, TEXTALIGN_ML);
 +
 +	NextRow();
 +	static int s_Attack;
