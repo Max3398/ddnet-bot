@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2e49609..8abc4fe 100644
+index 2e49609514b0f8f4c3fdb29e0a960246f0332315..8abc4fe96fc36a74ac43df793906368af4247cb9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -2444,6 +2444,8 @@ set_src(ENGINE_GFX GLOB src/engine/gfx
@@ -20,177 +20,34 @@ index 2e49609..8abc4fe 100644
      components/mapimages.cpp
      components/mapimages.h
      components/maplayers.cpp
-diff --git a/src/engine/server.h b/src/engine/server.h
-index 07b0245..b62acf2 100644
---- a/src/engine/server.h
-+++ b/src/engine/server.h
-@@ -55,6 +55,7 @@ public:
- 		const CUuid *m_pConnectionId;
- 	};
- 
-+	virtual bool IsBot(int ClientId) const = 0;
- 	int Tick() const { return m_CurrentGameTick; }
- 	int TickSpeed() const { return SERVER_TICK_SPEED; }
- 
-@@ -384,6 +385,8 @@ public:
- 	virtual bool ClientSupportsServerMaxClients(int ClientId) const = 0;
- };
- 
-+struct CNetObj_PlayerInput;
-+
- class IGameServer : public IInterface
- {
- 	MACRO_INTERFACE("gameserver")
-@@ -438,6 +441,8 @@ public:
- 	virtual void OnClientInfoChange(int ClientId) = 0;
- 	virtual void OnClientPrepareInput(int ClientId, void *pInput) = 0;
- 	virtual void OnClientDirectInput(int ClientId, const void *pInput) = 0;
-+	// Input of a server side bot tee for the next tick.
-+	virtual void OnBotInput(int ClientId, CNetObj_PlayerInput *pInput) = 0;
- 	virtual void OnClientPredictedInput(int ClientId, const void *pInput) = 0;
- 	virtual void OnClientPredictedEarlyInput(int ClientId, const void *pInput) = 0;
- 
-diff --git a/src/engine/server/server.cpp b/src/engine/server/server.cpp
-index 7422f69..4d91f17 100644
---- a/src/engine/server/server.cpp
-+++ b/src/engine/server/server.cpp
-@@ -3275,13 +3275,13 @@ int CServer::LoadMap(const char *pMapName)
- 
- void CServer::UpdateDebugDummies(bool ForceDisconnect)
- {
--	if(m_PreviousDebugDummies == g_Config.m_DbgDummies && !ForceDisconnect)
-+	const int Wanted = std::clamp(std::max(g_Config.m_DbgDummies, g_Config.m_SvBots), 0, MaxClients());
-+	if(m_PreviousDebugDummies == Wanted && g_Config.m_SvBots == 0 && !ForceDisconnect)
- 		return;
- 
--	g_Config.m_DbgDummies = std::clamp(g_Config.m_DbgDummies, 0, MaxClients());
--	for(int DummyIndex = 0; DummyIndex < std::max(m_PreviousDebugDummies, g_Config.m_DbgDummies); ++DummyIndex)
-+	for(int DummyIndex = 0; DummyIndex < std::max(m_PreviousDebugDummies, Wanted); ++DummyIndex)
- 	{
--		const bool AddDummy = !ForceDisconnect && DummyIndex < g_Config.m_DbgDummies;
-+		const bool AddDummy = !ForceDisconnect && DummyIndex < Wanted;
- 		const int ClientId = MaxClients() - DummyIndex - 1;
- 		CClient &Client = m_aClients[ClientId];
- 		if(AddDummy && m_aClients[ClientId].m_State == CClient::STATE_EMPTY)
-@@ -3293,16 +3293,16 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
- 			Client.m_DebugDummyAddr.type = NETTYPE_IPV6;
- 			Client.m_DebugDummyAddr.ip[0] = 0xfd;
- 			// Global ID (40 bits): random
--			secure_random_fill(&Client.m_DebugDummyAddr.ip[1], 5);
-+			mem_copy(&Client.m_DebugDummyAddr.ip[1], "ddbot", 5);
- 			// Subnet ID (16 bits): constant
- 			Client.m_DebugDummyAddr.ip[6] = 0xc0;
- 			Client.m_DebugDummyAddr.ip[7] = 0xde;
--			// Interface ID (64 bits): set to client ID
-+			// Interface ID (64 bits): group number
- 			Client.m_DebugDummyAddr.ip[8] = 0x00;
- 			Client.m_DebugDummyAddr.ip[9] = 0x00;
- 			Client.m_DebugDummyAddr.ip[10] = 0x00;
- 			Client.m_DebugDummyAddr.ip[11] = 0x00;
--			uint_to_bytes_be(&Client.m_DebugDummyAddr.ip[12], ClientId);
-+			uint_to_bytes_be(&Client.m_DebugDummyAddr.ip[12], DummyIndex / 3); // 3 bots share one address
- 			// Port: random like normal clients
- 			Client.m_DebugDummyAddr.port = secure_rand_below(65535 - 1024) + 1024;
- 			net_addr_str(&Client.m_DebugDummyAddr, Client.m_aDebugDummyAddrString.data(), Client.m_aDebugDummyAddrString.size(), true);
-@@ -3314,7 +3314,7 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
- 			Client.m_GotDDNetVersionPacket = true;
- 			Client.m_DDNetVersionSettled = true;
- 			char aDummyName[MAX_NAME_LENGTH];
--			str_format(aDummyName, sizeof(aDummyName), "Debug dummy %d", DummyIndex + 1);
-+			str_format(aDummyName, sizeof(aDummyName), g_Config.m_SvBots ? "Bot %d" : "Debug dummy %d", DummyIndex + 1);
- 			SetClientName(ClientId, aDummyName);
- 			GameServer()->OnClientEnter(ClientId);
- 		}
-@@ -3326,7 +3326,15 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
- 		if(AddDummy && Client.m_DebugDummy)
- 		{
- 			CNetObj_PlayerInput Input = {0};
--			Input.m_Direction = (ClientId & 1) ? -1 : 1;
-+			if(g_Config.m_SvBots)
-+			{
-+				// keep the previous input, the fire counter lives in it
-+				mem_copy(&Input, Client.m_LatestInput.m_aData, sizeof(Input));
-+				GameServer()->OnBotInput(ClientId, &Input);
-+				GameServer()->OnClientDirectInput(ClientId, &Input);
-+			}
-+			else
-+				Input.m_Direction = (ClientId & 1) ? -1 : 1;
- 			Client.m_aInputs[0].m_GameTick = Tick() + 1;
- 			mem_copy(Client.m_aInputs[0].m_aData, &Input, std::min(sizeof(Input), sizeof(Client.m_aInputs[0].m_aData)));
- 			Client.m_LatestInput = Client.m_aInputs[0];
-@@ -3334,7 +3342,7 @@ void CServer::UpdateDebugDummies(bool ForceDisconnect)
- 		}
- 	}
- 
--	m_PreviousDebugDummies = ForceDisconnect ? 0 : g_Config.m_DbgDummies;
-+	m_PreviousDebugDummies = ForceDisconnect ? 0 : Wanted;
- }
- 
- void CServer::WritePortFile()
-diff --git a/src/engine/server/server.h b/src/engine/server/server.h
-index 43f2054..bd0d375 100644
---- a/src/engine/server/server.h
-+++ b/src/engine/server/server.h
-@@ -355,6 +355,7 @@ public:
- 	static int ClientRejoinCallback(int ClientId, void *pUser, bool Sixup, bool VanillaAuth);
- 
- 	void UpdateDebugDummies(bool ForceDisconnect);
-+	bool IsBot(int ClientId) const override { return m_aClients[ClientId].m_DebugDummy; }
- 
- 	void SendRconType(int ClientId, bool UsernameReq);
- 	void SendCapabilities(int ClientId);
 diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
-index a714bf6..313846b 100644
+index a714bf6e2b05aaef6299bede49fc309895334c30..3205fb5d76537e7a93ea2569936e10bbd97416e0 100644
 --- a/src/engine/shared/config_variables.h
 +++ b/src/engine/shared/config_variables.h
-@@ -227,7 +227,7 @@ MACRO_CONFIG_STR(ClDummy7SkinEyes, dummy7_skin_eyes, protocol7::MAX_SKIN_ARRAY_S
- // MACRO_CONFIG_STR(ClCensorUrl, cl_censor_url, 100, "https://info.ddnet.org/censor.json", CFGFLAG_CLIENT | CFGFLAG_SAVE, "URL used to download words to censor (must start with https://)")
- 
- MACRO_CONFIG_INT(UiPage, ui_page, 6, 6, 13, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface page")
--MACRO_CONFIG_INT(UiSettingsPage, ui_settings_page, 0, 0, 10, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface settings page")
-+MACRO_CONFIG_INT(UiSettingsPage, ui_settings_page, 0, 0, 11, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface settings page")
- MACRO_CONFIG_INT(UiToolboxPage, ui_toolbox_page, 0, 0, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Toolbox page")
- MACRO_CONFIG_STR(UiServerAddress, ui_server_address, 1024, "localhost:8303", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Interface server address")
- MACRO_CONFIG_INT(UiMousesens, ui_mousesens, 200, 1, 100000, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Mouse sensitivity for menus/editor")
-@@ -263,6 +263,35 @@ MACRO_CONFIG_INT(ClDummyCopyMoves, cl_dummy_copy_moves, 0, 0, 1, CFGFLAG_CLIENT
- MACRO_CONFIG_INT(ClDummyControl, cl_dummy_control, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether you can control dummy at the same time (cl_dummy_jump, cl_dummy_fire, cl_dummy_hook)")
+@@ -264,6 +264,20 @@ MACRO_CONFIG_INT(ClDummyControl, cl_dummy_control, 0, 0, 1, CFGFLAG_CLIENT | CFG
  MACRO_CONFIG_INT(ClDummyJump, cl_dummy_jump, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is jumping (requires cl_dummy_control 1)")
  MACRO_CONFIG_INT(ClDummyFire, cl_dummy_fire, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is firing (requires cl_dummy_control 1)")
-+MACRO_CONFIG_INT(ClLocalBot, cl_local_bot, 0, 0, 1, CFGFLAG_CLIENT, "Practice bot controls your tee (only on localhost/LAN servers)")
-+MACRO_CONFIG_INT(ClLocalBotAttack, cl_local_bot_attack, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Practice bot attacks the closest tee")
-+MACRO_CONFIG_INT(ClLocalBotHook, cl_local_bot_hook, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Practice bot uses the hook")
-+MACRO_CONFIG_INT(ClLocalBotHammer, cl_local_bot_hammer, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Practice bot uses the hammer")
-+MACRO_CONFIG_INT(ClLocalBots, cl_local_bots, 0, 0, 30, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Number of bot tees to request from the local server")
-+MACRO_CONFIG_INT(ClLocalBotVsBots, cl_local_bot_vs_bots, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot tees may also attack each other")
-+MACRO_CONFIG_INT(ClLocalBotDepth, cl_local_bot_depth, 25, 5, 50, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot lookahead in ticks")
-+MACRO_CONFIG_INT(ClLocalBotPopulation, cl_local_bot_population, 45, 30, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Plans the bot tries per decision")
-+MACRO_CONFIG_INT(ClLocalBotReplan, cl_local_bot_replan, 3, 1, 15, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Ticks between bot decisions")
-+MACRO_CONFIG_INT(SvBots, sv_bots, 0, 0, 30, CFGFLAG_SERVER, "Number of practice bot tees")
-+MACRO_CONFIG_INT(SvBotDepth, sv_bot_depth, 25, 5, 50, CFGFLAG_SERVER, "Bot lookahead in ticks")
-+MACRO_CONFIG_INT(SvBotPopulation, sv_bot_population, 45, 30, 150, CFGFLAG_SERVER, "Plans a bot tries per decision")
-+MACRO_CONFIG_INT(SvBotReplan, sv_bot_replan, 5, 1, 15, CFGFLAG_SERVER, "Ticks between bot decisions")
-+MACRO_CONFIG_INT(SvBotReaction, sv_bot_reaction, 150, 0, 500, CFGFLAG_SERVER, "Bot reaction delay in ms")
-+MACRO_CONFIG_INT(SvBotAttack, sv_bot_attack, 1, 0, 1, CFGFLAG_SERVER, "Bots attack")
-+MACRO_CONFIG_INT(SvBotHook, sv_bot_hook, 1, 0, 1, CFGFLAG_SERVER, "Bots use the hook")
-+MACRO_CONFIG_INT(SvBotHammer, sv_bot_hammer, 1, 0, 1, CFGFLAG_SERVER, "Bots use the hammer")
-+MACRO_CONFIG_INT(SvBotVsBots, sv_bot_vs_bots, 1, 0, 1, CFGFLAG_SERVER, "Bots may attack each other")
-+MACRO_CONFIG_INT(ClLocalBotMode, cl_local_bot_mode, 0, 0, 6, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot mode")
-+MACRO_CONFIG_INT(SvBotMode, sv_bot_mode, 0, 0, 6, CFGFLAG_SERVER, "Bot mode")
-+MACRO_CONFIG_INT(ClLocalBotFollow, cl_local_bot_follow, 120, 40, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Follow distance")
-+MACRO_CONFIG_INT(SvBotFollow, sv_bot_follow, 120, 40, 500, CFGFLAG_SERVER, "Follow distance")
-+MACRO_CONFIG_INT(ClLocalBotAggression, cl_local_bot_aggression, 100, 0, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Aggression in percent")
-+MACRO_CONFIG_INT(SvBotAggression, sv_bot_aggression, 100, 0, 300, CFGFLAG_SERVER, "Aggression in percent")
-+MACRO_CONFIG_INT(ClLocalBotSafety, cl_local_bot_safety, 100, 10, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Self safety in percent")
-+MACRO_CONFIG_INT(SvBotSafety, sv_bot_safety, 100, 10, 300, CFGFLAG_SERVER, "Self safety in percent")
-+MACRO_CONFIG_INT(ClLocalBotKillDelay, cl_local_bot_kill_delay, 4, 0, 15, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Kill after this many seconds in freeze, 0 is off")
-+MACRO_CONFIG_INT(SvBotKillDelay, sv_bot_kill_delay, 4, 0, 15, CFGFLAG_SERVER, "Kill after this many seconds in freeze, 0 is off")
-+MACRO_CONFIG_INT(ClLocalBotReaction, cl_local_bot_reaction, 150, 0, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Practice bot reaction delay in ms (plus up to 80 ms random)")
  MACRO_CONFIG_INT(ClDummyHook, cl_dummy_hook, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is hooking (requires cl_dummy_control 1)")
++MACRO_CONFIG_INT(ClLocalBot, cl_local_bot, 0, 0, 1, CFGFLAG_CLIENT, "Dummy bot controls only the dummy tee")
++MACRO_CONFIG_INT(ClLocalBotAttack, cl_local_bot_attack, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot attacks the closest tee")
++MACRO_CONFIG_INT(ClLocalBotHook, cl_local_bot_hook, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot uses the hook")
++MACRO_CONFIG_INT(ClLocalBotHammer, cl_local_bot_hammer, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot uses the hammer")
++MACRO_CONFIG_INT(ClLocalBotVsBots, cl_local_bot_vs_bots, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot may attack other tees")
++MACRO_CONFIG_INT(ClLocalBotDepth, cl_local_bot_depth, 25, 5, 50, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot lookahead in ticks")
++MACRO_CONFIG_INT(ClLocalBotPopulation, cl_local_bot_population, 45, 30, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Plans the dummy bot tries per decision")
++MACRO_CONFIG_INT(ClLocalBotReplan, cl_local_bot_replan, 3, 1, 15, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Ticks between dummy bot decisions")
++MACRO_CONFIG_INT(ClLocalBotMode, cl_local_bot_mode, 0, 0, 6, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot mode")
++MACRO_CONFIG_INT(ClLocalBotFollow, cl_local_bot_follow, 120, 40, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot follow distance")
++MACRO_CONFIG_INT(ClLocalBotAggression, cl_local_bot_aggression, 100, 0, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot aggression in percent")
++MACRO_CONFIG_INT(ClLocalBotSafety, cl_local_bot_safety, 100, 10, 300, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot self safety in percent")
++MACRO_CONFIG_INT(ClLocalBotKillDelay, cl_local_bot_kill_delay, 4, 0, 15, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Kill dummy after this many seconds in freeze, 0 is off")
++MACRO_CONFIG_INT(ClLocalBotReaction, cl_local_bot_reaction, 150, 0, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot reaction delay in ms")
  
  // start menu
+ MACRO_CONFIG_INT(ClShowStartMenuImages, cl_show_start_menu_images, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show start menu images")
 diff --git a/src/game/bot_brain.cpp b/src/game/bot_brain.cpp
 new file mode 100644
-index 0000000..75cd264
+index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6945a6987
 --- /dev/null
 +++ b/src/game/bot_brain.cpp
 @@ -0,0 +1,279 @@
@@ -475,7 +332,7 @@ index 0000000..75cd264
 +}
 diff --git a/src/game/bot_brain.h b/src/game/bot_brain.h
 new file mode 100644
-index 0000000..b1a4c9e
+index 0000000000000000000000000000000000000000..b1a4c9ec20604cfff17332cb4b50a468277b7095
 --- /dev/null
 +++ b/src/game/bot_brain.h
 @@ -0,0 +1,101 @@
@@ -581,15 +438,16 @@ index 0000000..b1a4c9e
 +
 +#endif
 diff --git a/src/game/client/components/controls.cpp b/src/game/client/components/controls.cpp
-index fdefe64..97b4099 100644
+index fdefe64efaa55328020f5c32589e87dc76bd4a51..837eeb089912c3d23a28e6c3fc963cda78365158 100644
 --- a/src/game/client/components/controls.cpp
 +++ b/src/game/client/components/controls.cpp
-@@ -382,6 +382,21 @@ int CControls::SnapInput(int *pData)
+@@ -382,6 +382,22 @@ int CControls::SnapInput(int *pData)
  		Send = Send || (GameClient()->m_Snap.m_pLocalCharacter && GameClient()->m_Snap.m_pLocalCharacter->m_Weapon == WEAPON_NINJA && (m_aInputData[g_Config.m_ClDummy].m_Direction || m_aInputData[g_Config.m_ClDummy].m_Jump || m_aInputData[g_Config.m_ClDummy].m_Hook));
  	}
  
-+	// practice bot, paused while chat or menu are open
-+	if(m_aInputData[g_Config.m_ClDummy].m_PlayerFlags & PLAYERFLAG_PLAYING)
++	// practice bot controls only the dummy connection
++	if(g_Config.m_ClDummy == 1 && GameClient()->Client()->DummyConnected() &&
++		m_aInputData[g_Config.m_ClDummy].m_PlayerFlags & PLAYERFLAG_PLAYING)
 +	{
 +		CNetObj_PlayerInput BotInput = m_aInputData[g_Config.m_ClDummy];
 +		if(GameClient()->m_LocalBot.Apply(&BotInput))
@@ -608,10 +466,10 @@ index fdefe64..97b4099 100644
  
 diff --git a/src/game/client/components/local_bot.cpp b/src/game/client/components/local_bot.cpp
 new file mode 100644
-index 0000000..27a68e4
+index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d142b8997
 --- /dev/null
 +++ b/src/game/client/components/local_bot.cpp
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,219 @@
 +#include "local_bot.h"
 +
 +#include <base/math.h>
@@ -624,7 +482,6 @@ index 0000000..27a68e4
 +#include <engine/shared/config.h>
 +#include <engine/textrender.h>
 +
-+#include <game/client/components/local_server.h>
 +#include <game/client/components/menus.h>
 +#include <game/client/gameclient.h>
 +#include <game/collision.h>
@@ -635,7 +492,7 @@ index 0000000..27a68e4
 +
 +bool CLocalBot::Allowed() const
 +{
-+	return Client()->State() == IClient::STATE_ONLINE;
++	return Client()->State() == IClient::STATE_ONLINE && Client()->DummyConnected();
 +}
 +
 +void CLocalBot::OnReset()
@@ -643,7 +500,6 @@ index 0000000..27a68e4
 +	m_MenuOpen = false;
 +	m_Click = false;
 +	m_Blocked = false;
-+	m_pStatus = "";
 +	m_Brain.Reset();
 +}
 +
@@ -662,31 +518,6 @@ index 0000000..27a68e4
 +	return Params;
 +}
 +
-+void CLocalBot::ApplyBots()
-+{
-+	if(!Allowed())
-+	{
-+		m_pStatus = "Заблокировано: нет подключения к серверу";
-+		return;
-+	}
-+	if(!Client()->RconAuthed())
-+	{
-+		GameClient()->m_LocalServer.RconAuthIfPossible();
-+		m_pStatus = "Нужен rcon: нажми ещё раз (на чужом LAN-сервере войди в rcon)";
-+		return;
-+	}
-+	char aCmd[512];
-+	str_format(aCmd, sizeof(aCmd), "sv_bots %d;sv_bot_depth %d;sv_bot_population %d;sv_bot_replan %d;sv_bot_reaction %d;sv_bot_attack %d;sv_bot_hook %d;sv_bot_hammer %d;sv_bot_vs_bots %d",
-+		g_Config.m_ClLocalBots, g_Config.m_ClLocalBotDepth, g_Config.m_ClLocalBotPopulation, g_Config.m_ClLocalBotReplan, g_Config.m_ClLocalBotReaction,
-+		g_Config.m_ClLocalBotAttack, g_Config.m_ClLocalBotHook, g_Config.m_ClLocalBotHammer, g_Config.m_ClLocalBotVsBots);
-+	char aMore[192];
-+	str_format(aMore, sizeof(aMore), ";sv_bot_mode %d;sv_bot_follow %d;sv_bot_aggression %d;sv_bot_safety %d;sv_bot_kill_delay %d",
-+		g_Config.m_ClLocalBotMode, g_Config.m_ClLocalBotFollow, g_Config.m_ClLocalBotAggression, g_Config.m_ClLocalBotSafety, g_Config.m_ClLocalBotKillDelay);
-+	str_append(aCmd, aMore);
-+	Client()->Rcon(aCmd);
-+	m_pStatus = "Отправлено на сервер";
-+}
-+
 +bool CLocalBot::Apply(CNetObj_PlayerInput *pInput)
 +{
 +	if(!g_Config.m_ClLocalBot || !Allowed())
@@ -695,7 +526,7 @@ index 0000000..27a68e4
 +		return false;
 +	}
 +
-+	const int Self = GameClient()->m_Snap.m_LocalClientId;
++	const int Self = GameClient()->m_aLocalIds[1];
 +	if(Self < 0 || !GameClient()->m_Snap.m_pLocalCharacter || GameClient()->m_Snap.m_SpecInfo.m_Active)
 +		return false;
 +
@@ -710,8 +541,8 @@ index 0000000..27a68e4
 +		m_FrozenSince = -1;
 +	}
 +
-+	// the other tee of this player (dummy) is the owner for the follow modes
-+	const int Owner = Client()->DummyConnected() ? GameClient()->m_aLocalIds[!g_Config.m_ClDummy] : -1;
++	// the main tee of this player is the owner for follow modes
++	const int Owner = GameClient()->m_aLocalIds[0];
 +	CBotCandidate aCandidates[MAX_CLIENTS];
 +	int Num = 0;
 +	for(int i = 0; i < MAX_CLIENTS; i++)
@@ -818,16 +649,6 @@ index 0000000..27a68e4
 +	if(Button(x + 295.0f, y + 217.0f, 45.0f, "+", false))
 +		g_Config.m_ClLocalBotReaction = std::min(500, g_Config.m_ClLocalBotReaction + 25);
 +
-+	str_format(aBuf, sizeof(aBuf), "Ботов на сервере: %d", g_Config.m_ClLocalBots);
-+	TextRender()->Text(x + 20.0f, y + 264.0f, 16.0f, aBuf);
-+	if(Button(x + 240.0f, y + 257.0f, 45.0f, "-", false))
-+		g_Config.m_ClLocalBots = std::max(0, g_Config.m_ClLocalBots - 1);
-+	if(Button(x + 295.0f, y + 257.0f, 45.0f, "+", false))
-+		g_Config.m_ClLocalBots = std::min(30, g_Config.m_ClLocalBots + 1);
-+	if(Button(x + 20.0f, y + 297.0f, 320.0f, "Применить к ботам", false))
-+		ApplyBots();
-+
-+	TextRender()->Text(x + 20.0f, y + 340.0f, 11.0f, m_Blocked ? "Заблокировано: нет подключения к серверу" : m_pStatus);
 +	str_format(aBuf, sizeof(aBuf), "Режим: %s", BotModeName(g_Config.m_ClLocalBotMode));
 +	if(Button(x + 20.0f, y + 365.0f, 320.0f, aBuf, false))
 +		g_Config.m_ClLocalBotMode = (g_Config.m_ClLocalBotMode + 1) % NUM_BOTMODES;
@@ -870,10 +691,10 @@ index 0000000..27a68e4
 +}
 diff --git a/src/game/client/components/local_bot.h b/src/game/client/components/local_bot.h
 new file mode 100644
-index 0000000..1e14bf0
+index 0000000000000000000000000000000000000000..7ddb0e4a850ee70336f56d7ba94a7b98dfb3db9d
 --- /dev/null
 +++ b/src/game/client/components/local_bot.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,45 @@
 +#ifndef GAME_CLIENT_COMPONENTS_LOCAL_BOT_H
 +#define GAME_CLIENT_COMPONENTS_LOCAL_BOT_H
 +
@@ -884,8 +705,8 @@ index 0000000..1e14bf0
 +#include <game/bot_brain.h>
 +#include <game/client/component.h>
 +
-+// Practice sparring bot that drives the active tee.
-+// It operates only while connected to a server.
++// Practice bot that drives only the dummy tee.
++// The main player tee remains under manual control.
 +class CLocalBot : public CComponent
 +{
 +public:
@@ -902,14 +723,10 @@ index 0000000..1e14bf0
 +	// Overrides pInput and returns true while the bot is in control.
 +	bool Apply(CNetObj_PlayerInput *pInput);
 +
-+	// Sends the number of bot tees and their settings to the local server.
-+	void ApplyBots();
-+	const char *Status() const { return m_pStatus; }
 +	CBotParams Params() const;
 +
 +private:
 +	CBotBrain m_Brain;
-+	const char *m_pStatus = "";
 +	int m_FrozenSince = -1;
 +
 +	// right shift menu
@@ -924,7 +741,7 @@ index 0000000..1e14bf0
 +
 +#endif
 diff --git a/src/game/client/components/menus.h b/src/game/client/components/menus.h
-index 479b8bc..5d3667b 100644
+index 479b8bc9ec865dbf609bf7a1571351ce6f37e0d4..5d3667b96ecb00284209e803fca8036412f87d1d 100644
 --- a/src/game/client/components/menus.h
 +++ b/src/game/client/components/menus.h
 @@ -52,6 +52,7 @@ public:
@@ -944,7 +761,7 @@ index 479b8bc..5d3667b 100644
  		SETTINGS_LENGTH,
  	};
 diff --git a/src/game/client/components/menus_ingame.cpp b/src/game/client/components/menus_ingame.cpp
-index b22a530..0d7e61d 100644
+index b22a5304a760c54e477f22c365d44a0ec1b560d6..0d7e61da0b0d9c4e73d1e6f07eccce36fe2a5165 100644
 --- a/src/game/client/components/menus_ingame.cpp
 +++ b/src/game/client/components/menus_ingame.cpp
 @@ -56,6 +56,15 @@ void CMenus::RenderGame(CUIRect MainView)
@@ -964,7 +781,7 @@ index b22a530..0d7e61d 100644
  	static CButtonContainer s_DisconnectButton;
  	if(DoButton_Menu(&s_DisconnectButton, Localize("Disconnect"), 0, &Button))
 diff --git a/src/game/client/components/menus_settings.cpp b/src/game/client/components/menus_settings.cpp
-index 1efc771..bb1d0fa 100644
+index 1efc771220042d258f3962889e7b1d4715a48f95..478daa209c39b1fba06dbd670bcd63ae117abbec 100644
 --- a/src/game/client/components/menus_settings.cpp
 +++ b/src/game/client/components/menus_settings.cpp
 @@ -51,7 +51,8 @@ void CMenus::RenderSettings(CUIRect MainView)
@@ -989,15 +806,14 @@ index 1efc771..bb1d0fa 100644
  	else
  	{
  		dbg_assert_failed("ui_settings_page invalid");
-@@ -156,6 +162,80 @@ void CMenus::RenderSettings(CUIRect MainView)
+@@ -156,6 +162,68 @@ void CMenus::RenderSettings(CUIRect MainView)
  	}
  }
  
 +void CMenus::RenderSettingsBot(CUIRect MainView)
 +{
 +	const bool Allowed = GameClient()->m_LocalBot.Allowed();
-+	CUIRect Row, Right;
-+	MainView.VSplitMid(&MainView, &Right, 20.0f);
++	CUIRect Row;
 +	const auto NextRow = [&]() {
 +		MainView.HSplitTop(25.0f, &Row, &MainView);
 +		MainView.HSplitTop(5.0f, nullptr, &MainView);
@@ -1011,7 +827,7 @@ index 1efc771..bb1d0fa 100644
 +	if(DoButton_CheckBox(&s_Enabled, "Включить бота", Allowed && g_Config.m_ClLocalBot, &Row))
 +		g_Config.m_ClLocalBot = Allowed ? !g_Config.m_ClLocalBot : 0;
 +	NextRow();
-+	Ui()->DoLabel(&Row, Allowed ? "Подключение активно: бота можно включить" : "Заблокировано: подключись к серверу", 12.0f, TEXTALIGN_ML);
++	Ui()->DoLabel(&Row, Allowed ? "Dummy подключён: бот управляет только им" : "Подключи dummy, чтобы включить бота", 12.0f, TEXTALIGN_ML);
 +
 +	NextRow();
 +	static int s_Attack;
@@ -1036,11 +852,6 @@ index 1efc771..bb1d0fa 100644
 +	NextRow();
 +	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBotReplan, &g_Config.m_ClLocalBotReplan, &Row, "Пересчёт раз в N тиков", 1, 15);
 +
-+	MainView = Right;
-+	NextRow();
-+	Ui()->DoLabel(&Row, "Боты на сервере", 20.0f, TEXTALIGN_ML);
-+	NextRow();
-+	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBots, &g_Config.m_ClLocalBots, &Row, "Количество ботов", 0, 30);
 +	NextRow();
 +	char aMode[64];
 +	str_format(aMode, sizeof(aMode), "Режим: %s", BotModeName(g_Config.m_ClLocalBotMode));
@@ -1059,19 +870,13 @@ index 1efc771..bb1d0fa 100644
 +	static int s_VsBots;
 +	if(DoButton_CheckBox(&s_VsBots, "Боты дерутся между собой", g_Config.m_ClLocalBotVsBots, &Row))
 +		g_Config.m_ClLocalBotVsBots ^= 1;
-+	NextRow();
-+	static CButtonContainer s_ApplyButton;
-+	if(DoButton_Menu(&s_ApplyButton, "Применить к ботам", 0, &Row))
-+		GameClient()->m_LocalBot.ApplyBots();
-+	NextRow();
-+	Ui()->DoLabel(&Row, GameClient()->m_LocalBot.Status(), 12.0f, TEXTALIGN_ML);
 +}
 +
  bool CMenus::RenderHslaScrollbars(CUIRect *pRect, unsigned int *pColor, bool Alpha, float DarkestLight)
  {
  	const unsigned PrevPackedColor = *pColor;
 diff --git a/src/game/client/gameclient.cpp b/src/game/client/gameclient.cpp
-index dc7e32d..9346049 100644
+index dc7e32d8d9885bdfb6728ceed5dcd6d2005629bb..934604931390d750be9dff08a38f46834d8ba0ba 100644
 --- a/src/game/client/gameclient.cpp
 +++ b/src/game/client/gameclient.cpp
 @@ -163,6 +163,7 @@ void CGameClient::OnConsoleInit()
@@ -1091,7 +896,7 @@ index dc7e32d..9346049 100644
  						  &m_TouchControls,
  						  &m_Binds});
 diff --git a/src/game/client/gameclient.h b/src/game/client/gameclient.h
-index 2c9bf04..a0b12f0 100644
+index 2c9bf04c69822a4838dfabb3c9ec92e1da263dbb..a0b12f0e9434a8b51ff04aa5496a0a4da5ff442d 100644
 --- a/src/game/client/gameclient.h
 +++ b/src/game/client/gameclient.h
 @@ -36,6 +36,7 @@
@@ -1110,103 +915,3 @@ index 2c9bf04..a0b12f0 100644
  	CEffects m_Effects;
  	CScoreboard m_Scoreboard;
  	CStatboard m_Statboard;
-diff --git a/src/game/server/gamecontext.cpp b/src/game/server/gamecontext.cpp
-index edb1477..29ae242 100644
---- a/src/game/server/gamecontext.cpp
-+++ b/src/game/server/gamecontext.cpp
-@@ -4754,6 +4754,73 @@ const char *CGameContext::GameType() const
- const char *CGameContext::Version() const { return m_aVersionString; }
- const char *CGameContext::NetVersion() const { return GAME_NETVERSION; }
- 
-+void CGameContext::OnBotInput(int ClientId, CNetObj_PlayerInput *pInput)
-+{
-+	CCharacter *pSelf = GetPlayerChar(ClientId);
-+	if(!pSelf)
-+	{
-+		m_aBotBrains[ClientId].Reset();
-+		m_aBotFrozenSince[ClientId] = 0;
-+		return;
-+	}
-+
-+	// respawn a bot that has been stuck in freeze for 4 seconds
-+	if(pSelf->m_FreezeTime > 0)
-+	{
-+		if(!m_aBotFrozenSince[ClientId])
-+			m_aBotFrozenSince[ClientId] = Server()->Tick();
-+		else if(g_Config.m_SvBotKillDelay > 0 && Server()->Tick() - m_aBotFrozenSince[ClientId] > g_Config.m_SvBotKillDelay * Server()->TickSpeed())
-+		{
-+			pSelf->Die(ClientId, WEAPON_SELF);
-+			m_aBotFrozenSince[ClientId] = 0;
-+		}
-+		return;
-+	}
-+	m_aBotFrozenSince[ClientId] = 0;
-+
-+	// the first human player is the owner of the bots
-+	int Owner = -1;
-+	for(int i = 0; i < MAX_CLIENTS && Owner < 0; i++)
-+		if(m_apPlayers[i] && !Server()->IsBot(i) && GetPlayerChar(i))
-+			Owner = i;
-+
-+	CBotCandidate aCandidates[MAX_CLIENTS];
-+	int Num = 0;
-+	for(int i = 0; i < MAX_CLIENTS; i++)
-+	{
-+		CCharacter *pOther = i == ClientId ? nullptr : GetPlayerChar(i);
-+		if(!pOther || pOther->Team() != pSelf->Team())
-+			continue;
-+		const bool Attackable = g_Config.m_SvBotAttack && (g_Config.m_SvBotVsBots || !Server()->IsBot(i));
-+		aCandidates[Num++] = {i, pOther->Core()->m_Pos, pOther->m_FreezeTime > 0, i == Owner, Attackable};
-+	}
-+	const int Mode = g_Config.m_SvBotMode == BOTMODE_MIXED ? ClientId % BOTMODE_PASSIVE : g_Config.m_SvBotMode;
-+	const CBotChoice Choice = BotPickTarget(Mode, pSelf->Core()->m_Pos, aCandidates, Num, g_Config.m_SvBotFollow);
-+	const int Target = Choice.m_Id;
-+
-+	CBotParams Params;
-+	Params.m_Aggression = g_Config.m_SvBotAggression / 100.0f;
-+	Params.m_Safety = g_Config.m_SvBotSafety / 100.0f;
-+	Params.m_FollowDistance = g_Config.m_SvBotFollow;
-+	Params.m_Depth = g_Config.m_SvBotDepth;
-+	Params.m_Population = g_Config.m_SvBotPopulation;
-+	Params.m_Replan = g_Config.m_SvBotReplan;
-+	Params.m_ReactionMs = g_Config.m_SvBotReaction;
-+	Params.m_Hook = g_Config.m_SvBotHook;
-+	Params.m_Hammer = g_Config.m_SvBotHammer;
-+
-+	CBotView View;
-+	View.m_pSelf = pSelf->Core();
-+	View.m_SelfId = ClientId;
-+	View.m_pTarget = Target >= 0 ? GetPlayerChar(Target)->Core() : nullptr;
-+	View.m_TargetId = Target;
-+	View.m_Intent = Choice.m_Intent;
-+	View.m_pCollision = Collision();
-+	View.m_pTeams = &m_pController->Teams().m_Core;
-+	// shift by client id so that the bots do not all think on the same tick
-+	m_aBotBrains[ClientId].Step(Server()->Tick() + ClientId, View, Params, pInput);
-+}
-+
- IGameServer *CreateGameServer() { return new CGameContext; }
- 
- void CGameContext::OnSetAuthed(int ClientId, CRconRole *pRole)
-diff --git a/src/game/server/gamecontext.h b/src/game/server/gamecontext.h
-index 6119fbc..ccbcbc6 100644
---- a/src/game/server/gamecontext.h
-+++ b/src/game/server/gamecontext.h
-@@ -15,6 +15,7 @@
- 
- #include <generated/protocol.h>
- 
-+#include <game/bot_brain.h>
- #include <game/collision.h>
- #include <game/layers.h>
- #include <game/mapbugs.h>
-@@ -384,6 +385,9 @@ public:
- 	void OnClientInfoChange(int ClientId) override;
- 	void OnClientPrepareInput(int ClientId, void *pInput) override;
- 	void OnClientDirectInput(int ClientId, const void *pInput) override;
-+	void OnBotInput(int ClientId, CNetObj_PlayerInput *pInput) override;
-+	CBotBrain m_aBotBrains[MAX_CLIENTS];
-+	int m_aBotFrozenSince[MAX_CLIENTS] = {};
- 	void OnClientPredictedInput(int ClientId, const void *pInput) override;
- 	void OnClientPredictedEarlyInput(int ClientId, const void *pInput) override;
- 
