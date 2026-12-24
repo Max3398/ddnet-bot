@@ -1,0 +1,56 @@
+name: Android bot build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_HTTP_MULTIPLEXING: false
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        path: mine
+    - uses: actions/checkout@v5
+      with:
+        repository: ddnet/ddnet
+        ref: '20.3'
+        submodules: recursive
+        path: ddnet
+    - name: Apply patch
+      working-directory: ddnet
+      run: git apply ../mine/ddnet-local-bot-20.3.patch
+    - name: Prepare
+      run: |
+        sudo apt-get update -y
+        sudo apt-get install -y ninja-build openjdk-21-jdk openssl
+        curl -LO https://github.com/Kitware/CMake/releases/download/v3.22.1/cmake-3.22.1-Linux-x86_64.tar.gz
+        mkdir -p /home/runner/cmake
+        tar --strip-components 1 -C /home/runner/cmake -xf cmake-3.22.1-Linux-x86_64.tar.gz
+        rustup default 1.92.0
+        cargo install cargo-ndk
+        rustup target add aarch64-linux-android
+        ddnet/scripts/android/download_android_sdk.sh /home/runner
+    - uses: humbletim/install-vulkan-sdk@v1.2
+      with:
+        version: 1.3.296.0
+        cache: true
+    - name: Build APK
+      working-directory: ddnet
+      env:
+        TW_KEY_NAME: /home/runner/bot.jks
+        TW_KEY_ALIAS: bot-key
+      run: |
+        export TW_KEY_PW="$(openssl rand -base64 32)"
+        keytool -genkey -v -keystore "$TW_KEY_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias "$TW_KEY_ALIAS" -storepass "$TW_KEY_PW" -dname "CN=DDNet bot test"
+        export ANDROID_HOME=/home/runner/Android/Sdk
+        unset ANDROID_SDK_ROOT
+        export PATH=/home/runner/cmake/bin:$PATH
+        scripts/android/cmake_android.sh arm64 DDNetBot org.ddnet.localbot Release build-android
+    - uses: actions/upload-artifact@v6
+      with:
+        name: ddnet-bot-apk
+        path: ddnet/build-android/*.apk
