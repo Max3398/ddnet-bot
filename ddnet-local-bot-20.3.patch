@@ -1,17 +1,20 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2e49609514b0f8f4c3fdb29e0a960246f0332315..8abc4fe96fc36a74ac43df793906368af4247cb9 100644
+index 2e49609..d882490 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -2444,6 +2444,8 @@ set_src(ENGINE_GFX GLOB src/engine/gfx
+@@ -2443,7 +2443,11 @@ set_src(ENGINE_GFX GLOB src/engine/gfx
+ )
  set_src(GAME_SHARED GLOB src/game
    # tidy-alphabetical-start
++  advanced_bot_ai.cpp
++  advanced_bot_ai.h
    alloc.h
 +  bot_brain.cpp
 +  bot_brain.h
    collision.cpp
    collision.h
    gamecore.cpp
-@@ -2699,6 +2701,8 @@ if(CLIENT)
+@@ -2699,6 +2703,8 @@ if(CLIENT)
      components/key_binder.h
      components/local_server.cpp
      components/local_server.h
@@ -20,19 +23,764 @@ index 2e49609514b0f8f4c3fdb29e0a960246f0332315..8abc4fe96fc36a74ac43df793906368a
      components/mapimages.cpp
      components/mapimages.h
      components/maplayers.cpp
+diff --git a/src/engine/client.h b/src/engine/client.h
+index a27ae92..e221de1 100644
+--- a/src/engine/client.h
++++ b/src/engine/client.h
+@@ -90,14 +90,14 @@ protected:
+ 	int64_t m_StateStartTime;
+ 
+ 	// quick access to time variables
+-	int m_aPrevGameTick[NUM_DUMMIES] = {0, 0};
+-	int m_aCurGameTick[NUM_DUMMIES] = {0, 0};
+-	float m_aGameIntraTick[NUM_DUMMIES] = {0.0f, 0.0f};
+-	float m_aGameTickTime[NUM_DUMMIES] = {0.0f, 0.0f};
+-	float m_aGameIntraTickSincePrev[NUM_DUMMIES] = {0.0f, 0.0f};
++	int m_aPrevGameTick[NUM_CLIENT_CONNECTIONS] = {0};
++	int m_aCurGameTick[NUM_CLIENT_CONNECTIONS] = {0};
++	float m_aGameIntraTick[NUM_CLIENT_CONNECTIONS] = {0.0f};
++	float m_aGameTickTime[NUM_CLIENT_CONNECTIONS] = {0.0f};
++	float m_aGameIntraTickSincePrev[NUM_CLIENT_CONNECTIONS] = {0.0f};
+ 
+-	int m_aPredTick[NUM_DUMMIES] = {0, 0};
+-	float m_aPredIntraTick[NUM_DUMMIES] = {0.0f, 0.0f};
++	int m_aPredTick[NUM_CLIENT_CONNECTIONS] = {0};
++	float m_aPredIntraTick[NUM_CLIENT_CONNECTIONS] = {0.0f};
+ 
+ 	float m_LocalTime = 0.0f;
+ 	float m_GlobalTime = 0.0f;
+@@ -124,6 +124,8 @@ public:
+ 	{
+ 		CONN_MAIN = 0,
+ 		CONN_DUMMY,
++		CONN_DUMMY_2,
++		CONN_DUMMY_3,
+ 		CONN_CONTACT,
+ 		NUM_CONNS,
+ 	};
+@@ -219,7 +221,10 @@ public:
+ 	// dummy
+ 	virtual void DummyDisconnect(const char *pReason) = 0;
+ 	virtual void DummyConnect() = 0;
++	virtual void DummyConnectCount(int Count) = 0;
++	virtual void DummyDisconnectCount(int Count) = 0;
+ 	virtual bool DummyConnected() const = 0;
++	virtual bool DummyConnectionConnected(int Conn) const = 0;
+ 	virtual bool DummyConnecting() const = 0;
+ 	virtual bool DummyConnectingDelayed() const = 0;
+ 	virtual bool DummyAllowed() const = 0;
+@@ -290,6 +295,7 @@ public:
+ 	virtual int SnapNumItems(int SnapId) const = 0;
+ 	virtual const void *SnapFindItem(int SnapId, int Type, int Id) const = 0;
+ 	virtual CSnapItem SnapGetItem(int SnapId, int Index) const = 0;
++	virtual const CSnapshot *SnapshotForConnection(int Conn, int SnapId) const = 0;
+ 
+ 	virtual void SnapSetStaticsize(int ItemType, int Size) = 0;
+ 	virtual void SnapSetStaticsize7(int ItemType, int Size) = 0;
+@@ -418,7 +424,7 @@ public:
+ 	virtual void OnActivateEditor() = 0;
+ 	virtual void OnWindowResize() = 0;
+ 
+-	virtual int OnSnapInput(int *pData, bool Dummy, bool Force) = 0;
++	virtual int OnSnapInput(int *pData, bool Dummy, bool Force, int Conn) = 0;
+ 	virtual void OnDummySwap() = 0;
+ 	virtual void SendDummyInfo(bool Start) = 0;
+ 
+@@ -443,7 +449,7 @@ public:
+ 
+ 	virtual int ClientVersion7() const = 0;
+ 
+-	virtual void ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId) = 0;
++	virtual void ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId, int Conn) = 0;
+ 	virtual int OnDemoRecSnap7(CSnapshot *pFrom, CSnapshotBuffer *pTo, int Conn) = 0;
+ 	virtual int TranslateSnap(CSnapshotBuffer *pSnapDstSix, CSnapshot *pSnapSrcSeven, int Conn, bool Dummy) = 0;
+ 	virtual void ProcessDemoSnapshot(CSnapshot *pSnap) = 0;
+diff --git a/src/engine/client/client.cpp b/src/engine/client/client.cpp
+index 2c495a8..a818fcf 100644
+--- a/src/engine/client/client.cpp
++++ b/src/engine/client/client.cpp
+@@ -354,26 +354,33 @@ void CClient::SendInput()
+ 	if(m_aPredTick[g_Config.m_ClDummy] <= 0)
+ 		return;
+ 
++	for(int Conn = CONN_DUMMY_2; Conn <= CONN_DUMMY_3; ++Conn)
++		if(m_aDummyConnected[Conn - CONN_DUMMY_2])
++			m_aPredTick[Conn] = m_aPredTick[g_Config.m_ClDummy];
++
+ 	bool Force = false;
+ 	// fetch input
+-	for(int Dummy = 0; Dummy < NUM_DUMMIES; Dummy++)
++	for(int Dummy = 0; Dummy < NUM_CLIENT_CONNECTIONS; Dummy++)
+ 	{
+-		if(!DummyConnected() && Dummy != 0)
+-		{
+-			break;
+-		}
+-		int i = g_Config.m_ClDummy ^ Dummy;
+-		int Size = GameClient()->OnSnapInput(m_aInputs[i][m_aCurrentInput[i]].m_aData, Dummy, Force);
++		if(Dummy == 2 && !m_aDummyConnected[0])
++			continue;
++		if(Dummy == 3 && !m_aDummyConnected[1])
++			continue;
++		if(Dummy == 1 && !DummyConnected())
++			continue;
++		int i = Dummy >= 2 ? Dummy : g_Config.m_ClDummy ^ Dummy;
++		int Size = GameClient()->OnSnapInput(m_aInputs[i][m_aCurrentInput[i]].m_aData, Dummy != 0, Force, i);
+ 
+ 		if(Size)
+ 		{
++			const int InputTick = Dummy >= 2 ? m_aPredTick[i] : m_aPredTick[g_Config.m_ClDummy];
+ 			// pack input
+ 			CMsgPacker Msg(NETMSG_INPUT, true);
+ 			Msg.AddInt(m_aAckGameTick[i]);
+-			Msg.AddInt(m_aPredTick[g_Config.m_ClDummy]);
++			Msg.AddInt(InputTick);
+ 			Msg.AddInt(Size);
+ 
+-			m_aInputs[i][m_aCurrentInput[i]].m_Tick = m_aPredTick[g_Config.m_ClDummy];
++			m_aInputs[i][m_aCurrentInput[i]].m_Tick = InputTick;
+ 			m_aInputs[i][m_aCurrentInput[i]].m_PredictedTime = m_PredictedTime.Get(Now);
+ 			m_aInputs[i][m_aCurrentInput[i]].m_PredictionMargin = PredictionMargin() * time_freq() / 1000;
+ 			m_aInputs[i][m_aCurrentInput[i]].m_Time = Now;
+@@ -470,45 +477,48 @@ void CClient::SetState(EClientState State)
+ }
+ 
+ // called when the map is loaded and we should init for a new round
+-void CClient::OnEnterGame(bool Dummy)
++void CClient::OnEnterGame(int Conn)
+ {
+ 	// reset input
+ 	for(int i = 0; i < 200; i++)
+ 	{
+-		m_aInputs[Dummy][i].m_Tick = -1;
++		m_aInputs[Conn][i].m_Tick = -1;
+ 	}
+-	m_aCurrentInput[Dummy] = 0;
++	m_aCurrentInput[Conn] = 0;
+ 
+ 	// reset snapshots
+-	m_aapSnapshots[Dummy][SNAP_CURRENT] = nullptr;
+-	m_aapSnapshots[Dummy][SNAP_PREV] = nullptr;
+-	m_aSnapshotStorage[Dummy].PurgeAll();
+-	m_aReceivedSnapshots[Dummy] = 0;
+-	m_aSnapshotParts[Dummy] = 0;
+-	m_aSnapshotIncomingDataSize[Dummy] = 0;
+-	m_SnapCrcErrors = 0;
++	m_aapSnapshots[Conn][SNAP_CURRENT] = nullptr;
++	m_aapSnapshots[Conn][SNAP_PREV] = nullptr;
++	m_aSnapshotStorage[Conn].PurgeAll();
++	m_aReceivedSnapshots[Conn] = 0;
++	m_aSnapshotParts[Conn] = 0;
++	m_aSnapshotIncomingDataSize[Conn] = 0;
++	m_SnapCrcErrors[Conn] = 0;
+ 	// Also make gameclient aware that snapshots have been purged
+-	GameClient()->InvalidateSnapshot();
++	if(Conn < NUM_DUMMIES)
++		GameClient()->InvalidateSnapshot();
+ 
+ 	// reset times
+-	m_aAckGameTick[Dummy] = -1;
+-	m_aCurrentRecvTick[Dummy] = 0;
+-	m_aPrevGameTick[Dummy] = 0;
+-	m_aCurGameTick[Dummy] = 0;
+-	m_aGameIntraTick[Dummy] = 0.0f;
+-	m_aGameTickTime[Dummy] = 0.0f;
+-	m_aGameIntraTickSincePrev[Dummy] = 0.0f;
+-	m_aPredTick[Dummy] = 0;
+-	m_aPredIntraTick[Dummy] = 0.0f;
+-	m_aGameTime[Dummy].Init(0);
+-	m_PredictedTime.Init(0);
+-
+-	if(!Dummy)
++	m_aAckGameTick[Conn] = -1;
++	m_aCurrentRecvTick[Conn] = 0;
++	m_aPrevGameTick[Conn] = 0;
++	m_aCurGameTick[Conn] = 0;
++	m_aGameIntraTick[Conn] = 0.0f;
++	m_aGameTickTime[Conn] = 0.0f;
++	m_aGameIntraTickSincePrev[Conn] = 0.0f;
++	m_aPredTick[Conn] = 0;
++	m_aPredIntraTick[Conn] = 0.0f;
++	m_aGameTime[Conn].Init(0);
++	if(Conn < NUM_DUMMIES)
++		m_PredictedTime.Init(0);
++
++	if(Conn == CONN_MAIN)
+ 	{
+ 		m_LastDummyConnectTime = 0.0f;
+ 	}
+ 
+-	GameClient()->OnEnterGame();
++	if(Conn < NUM_DUMMIES)
++		GameClient()->OnEnterGame();
+ }
+ 
+ void CClient::EnterGame(int Conn)
+@@ -529,41 +539,49 @@ void CClient::EnterGame(int Conn)
+ 
+ void CClient::OnPostConnect(int Conn)
+ {
+-	if(!m_ServerCapabilities.m_ChatTimeoutCode)
++	if(Conn < CONN_MAIN || Conn > CONN_DUMMY_3 || !m_ServerCapabilities.m_ChatTimeoutCode)
+ 		return;
+ 
+ 	char aBufMsg[256];
+-	if(!g_Config.m_ClRunOnJoin[0] && !g_Config.m_ClDummyDefaultEyes && !g_Config.m_ClPlayerDefaultEyes)
++	if(Conn >= NUM_DUMMIES)
++	{
+ 		str_format(aBufMsg, sizeof(aBufMsg), "/timeout %s", m_aTimeoutCodes[Conn]);
++	}
+ 	else
+-		str_format(aBufMsg, sizeof(aBufMsg), "/mc;timeout %s", m_aTimeoutCodes[Conn]);
+-
+-	if(g_Config.m_ClDummyDefaultEyes || g_Config.m_ClPlayerDefaultEyes)
+ 	{
+-		int Emote = Conn == CONN_DUMMY ? g_Config.m_ClDummyDefaultEyes : g_Config.m_ClPlayerDefaultEyes;
++		if(!g_Config.m_ClRunOnJoin[0] && !g_Config.m_ClDummyDefaultEyes && !g_Config.m_ClPlayerDefaultEyes)
++			str_format(aBufMsg, sizeof(aBufMsg), "/timeout %s", m_aTimeoutCodes[Conn]);
++		else
++			str_format(aBufMsg, sizeof(aBufMsg), "/mc;timeout %s", m_aTimeoutCodes[Conn]);
+ 
+-		if(Emote != EMOTE_NORMAL)
++		if(g_Config.m_ClDummyDefaultEyes || g_Config.m_ClPlayerDefaultEyes)
+ 		{
+-			char aBuf[32];
+-			static const char *s_EMOTE_NAMES[] = {
+-				"pain",
+-				"happy",
+-				"surprise",
+-				"angry",
+-				"blink",
+-			};
+-			static_assert(std::size(s_EMOTE_NAMES) == NUM_EMOTES - 1, "The size of EMOTE_NAMES must match NUM_EMOTES - 1");
++			int Emote = Conn == CONN_DUMMY ? g_Config.m_ClDummyDefaultEyes : g_Config.m_ClPlayerDefaultEyes;
++
++			if(Emote != EMOTE_NORMAL)
++			{
++				char aBuf[32];
++				static const char *s_EMOTE_NAMES[] = {
++					"pain",
++					"happy",
++					"surprise",
++					"angry",
++					"blink",
++				};
++				static_assert(std::size(s_EMOTE_NAMES) == NUM_EMOTES - 1, "The size of EMOTE_NAMES must match NUM_EMOTES - 1");
++
++				str_append(aBufMsg, ";");
++				str_format(aBuf, sizeof(aBuf), "emote %s %d", s_EMOTE_NAMES[Emote - 1], g_Config.m_ClEyeDuration);
++				str_append(aBufMsg, aBuf);
++			}
++		}
+ 
++		if(g_Config.m_ClRunOnJoin[0])
++		{
+ 			str_append(aBufMsg, ";");
+-			str_format(aBuf, sizeof(aBuf), "emote %s %d", s_EMOTE_NAMES[Emote - 1], g_Config.m_ClEyeDuration);
+-			str_append(aBufMsg, aBuf);
++			str_append(aBufMsg, g_Config.m_ClRunOnJoin);
+ 		}
+ 	}
+-	if(g_Config.m_ClRunOnJoin[0])
+-	{
+-		str_append(aBufMsg, ";");
+-		str_append(aBufMsg, g_Config.m_ClRunOnJoin);
+-	}
+ 	if(IsSixup())
+ 	{
+ 		protocol7::CNetMsg_Cl_Say Msg7;
+@@ -617,6 +635,8 @@ void CClient::GenerateTimeoutCodes(const NETADDR *pAddrs, int NumAddrs)
+ 		GenerateTimeoutCode(m_aTimeoutCodes[Dummy], sizeof(m_aTimeoutCodes[Dummy]), g_Config.m_ClTimeoutSeed, pAddrs, NumAddrs, Dummy);
+ 		log_debug("client", "timeout code '%s' (%s)", m_aTimeoutCodes[Dummy], Dummy == 0 ? "normal" : "dummy");
+ 	}
++	for(int Conn = CONN_DUMMY_2; Conn <= CONN_DUMMY_3; Conn++)
++		GenerateTimeoutCode(m_aTimeoutCodes[Conn], sizeof(m_aTimeoutCodes[Conn]), g_Config.m_ClTimeoutSeed, pAddrs, NumAddrs, true);
+ }
+ 
+ void CClient::Connect(const char *pAddress, const char *pPassword)
+@@ -835,6 +855,15 @@ bool CClient::DummyConnected() const
+ 	return m_DummyConnected;
+ }
+ 
++bool CClient::DummyConnectionConnected(int Conn) const
++{
++	if(Conn == CONN_DUMMY)
++		return m_DummyConnected;
++	if(Conn >= CONN_DUMMY_2 && Conn <= CONN_DUMMY_3)
++		return m_aDummyConnected[Conn - CONN_DUMMY_2];
++	return false;
++}
++
+ bool CClient::DummyConnecting() const
+ {
+ 	return m_DummyConnecting;
+@@ -897,6 +926,11 @@ void CClient::DummyConnect()
+ void CClient::DummyDisconnect(const char *pReason)
+ {
+ 	m_aNetClient[CONN_DUMMY].Disconnect(pReason);
++	for(int Conn = CONN_DUMMY_2; Conn <= CONN_DUMMY_3; Conn++)
++	{
++		DisconnectDummyExtra(Conn, pReason);
++	}
++	m_ReconnectExtraDummiesOnReload = false;
+ 	g_Config.m_ClDummy = 0;
+ 
+ 	m_aRconAuthed[1] = 0;
+@@ -907,12 +941,82 @@ void CClient::DummyDisconnect(const char *pReason)
+ 	m_DummyConnecting = false;
+ 	m_DummyReconnectOnReload = false;
+ 	m_DummyDeactivateOnReconnect = false;
++	m_DummyConnectKeepMainActive = false;
+ #if defined(CONF_PLATFORM_IOS)
+ 	m_DummyReconnectOnResume = false;
+ #endif
+ 	GameClient()->OnDummyDisconnect();
+ }
+ 
++void CClient::DisconnectDummyExtra(int Conn, const char *pReason)
++{
++	if(Conn < CONN_DUMMY_2 || Conn > CONN_DUMMY_3)
++		return;
++	const int Index = Conn - CONN_DUMMY_2;
++	m_aNetClient[Conn].Disconnect(pReason);
++	m_aDummyConnected[Index] = false;
++	m_aDummyConnecting[Index] = false;
++	m_aDummySendConnInfo[Index] = false;
++	m_aRconAuthed[Conn] = 0;
++	m_aapSnapshots[Conn][SNAP_CURRENT] = nullptr;
++	m_aapSnapshots[Conn][SNAP_PREV] = nullptr;
++	m_aReceivedSnapshots[Conn] = 0;
++	m_aAckGameTick[Conn] = -1;
++	m_aPredTick[Conn] = 0;
++	m_aCurGameTick[Conn] = 0;
++	m_aPrevGameTick[Conn] = 0;
++	m_aSnapshotStorage[Conn].PurgeAll();
++}
++
++void CClient::DummyConnectCount(int Count)
++{
++	Count = std::clamp(Count, 0, 3);
++	DummyDisconnectCount(Count);
++	if(Count == 0)
++		return;
++	if(Count >= 1)
++	{
++		DummyConnect();
++		if(m_DummyConnecting)
++			m_DummyConnectKeepMainActive = true;
++	}
++	for(int Slot = 1; Slot < Count; Slot++)
++	{
++		const int Conn = Slot == 1 ? CONN_DUMMY_2 : CONN_DUMMY_3;
++		const int Index = Slot - 1;
++		if(m_aNetClient[CONN_MAIN].State() != NETSTATE_ONLINE || !DummyAllowed())
++			return;
++		if(m_aDummyConnected[Index] || m_aDummyConnecting[Index])
++			continue;
++		m_aRconAuthed[Conn] = 0;
++		m_aDummyConnecting[Index] = true;
++		m_aDummySendConnInfo[Index] = true;
++		if(IsSixup())
++			m_aNetClient[Conn].Connect7(m_aNetClient[CONN_MAIN].ServerAddress(), 1);
++		else
++			m_aNetClient[Conn].Connect(m_aNetClient[CONN_MAIN].ServerAddress(), 1);
++		m_aInputtimeMarginGraphs[Conn].Init(-150.0f, 150.0f);
++		m_aGametimeMarginGraphs[Conn].Init(-150.0f, 150.0f);
++	}
++}
++
++void CClient::DummyDisconnectCount(int Count)
++{
++	Count = std::clamp(Count, 0, 3);
++	if(Count < 1)
++		DummyDisconnect(nullptr);
++
++	for(int Conn = CONN_DUMMY_2; Conn <= CONN_DUMMY_3; Conn++)
++	{
++		const int Slot = Conn - CONN_DUMMY_2 + 2;
++		if(Slot <= Count)
++			continue;
++		DisconnectDummyExtra(Conn);
++	}
++	if(Count < 2)
++		m_ReconnectExtraDummiesOnReload = false;
++}
++
+ bool CClient::DummyAllowed() const
+ {
+ 	return m_ServerCapabilities.m_AllowDummy;
+@@ -974,6 +1078,14 @@ int CClient::SnapNumItems(int SnapId) const
+ 	return m_aapSnapshots[g_Config.m_ClDummy][SnapId]->m_pAltSnap->NumItems();
+ }
+ 
++const CSnapshot *CClient::SnapshotForConnection(int Conn, int SnapId) const
++{
++	if(Conn < CONN_MAIN || Conn > CONN_DUMMY_3 || SnapId < 0 || SnapId >= NUM_SNAPSHOT_TYPES ||
++		!m_aapSnapshots[Conn][SnapId])
++		return nullptr;
++	return m_aapSnapshots[Conn][SnapId]->m_pAltSnap;
++}
++
+ void CClient::SnapSetStaticsize(int ItemType, int Size)
+ {
+ 	m_SnapshotDelta.SetStaticsize(ItemType, Size);
+@@ -1276,7 +1388,7 @@ const char *CClient::LoadMap(const char *pName, const char *pFilename, const std
+ 	// Unload the current map and reset all snapshots before loading a new map,
+ 	// because the snapshots are only valid for the old map.
+ 	GameClient()->Map()->Unload();
+-	for(int Dummy = 0; Dummy < NUM_DUMMIES; Dummy++)
++	for(int Dummy = 0; Dummy < NUM_CLIENT_CONNECTIONS; Dummy++)
+ 	{
+ 		m_aapSnapshots[Dummy][SNAP_CURRENT] = nullptr;
+ 		m_aapSnapshots[Dummy][SNAP_PREV] = nullptr;
+@@ -1284,8 +1396,8 @@ const char *CClient::LoadMap(const char *pName, const char *pFilename, const std
+ 		m_aReceivedSnapshots[Dummy] = 0;
+ 		m_aSnapshotParts[Dummy] = 0;
+ 		m_aSnapshotIncomingDataSize[Dummy] = 0;
++		m_SnapCrcErrors[Dummy] = 0;
+ 	}
+-	m_SnapCrcErrors = 0;
+ 	GameClient()->InvalidateSnapshot();
+ 
+ 	if(!GameClient()->Map()->Load(pName, Storage(), pFilename, IStorage::TYPE_ALL))
+@@ -1774,10 +1886,19 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 				return;
+ 			}
+ 
+-			if(m_DummyConnected && !m_DummyReconnectOnReload)
++			if((m_DummyConnected || m_DummyConnecting) && !m_DummyReconnectOnReload)
+ 			{
+ 				DummyDisconnect(nullptr);
+ 			}
++			else
++			{
++				for(int DummyConn = CONN_DUMMY_2; DummyConn <= CONN_DUMMY_3; ++DummyConn)
++				{
++					const int Index = DummyConn - CONN_DUMMY_2;
++					if(m_aDummyConnected[Index] || m_aDummyConnecting[Index])
++						DisconnectDummyExtra(DummyConn);
++				}
++			}
+ 
+ 			ResetMapDownload(true);
+ 
+@@ -1923,6 +2044,11 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 			{
+ 				m_DummyDeactivateOnReconnect = false;
+ 			}
++			for(int DummyConn = CONN_DUMMY_2; DummyConn <= CONN_DUMMY_3; ++DummyConn)
++			{
++				const int Index = DummyConn - CONN_DUMMY_2;
++				m_ReconnectExtraDummiesOnReload |= m_aDummyConnected[Index] || m_aDummyConnecting[Index];
++			}
+ 		}
+ 		else if(Conn == CONN_MAIN && (pPacket->m_Flags & NET_CHUNKFLAG_VITAL) != 0 && Msg == NETMSG_CON_READY)
+ 		{
+@@ -1936,6 +2062,12 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 				m_DummySendConnInfo = true;
+ 				m_DummyReconnectOnReload = false;
+ 			}
++			if(m_ReconnectExtraDummiesOnReload)
++			{
++				m_ReconnectExtraDummiesOnReload = false;
++				if(g_Config.m_ClLocalBotCount > 0)
++					DummyConnectCount(g_Config.m_ClLocalBotCount);
++			}
+ #if defined(CONF_PLATFORM_IOS)
+ 			else if(m_DummyReconnectOnResume)
+ 			{
+@@ -1948,11 +2080,19 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 		{
+ 			m_DummyConnected = true;
+ 			m_DummyConnecting = false;
+-			g_Config.m_ClDummy = 1;
++			if(!m_DummyConnectKeepMainActive)
++				g_Config.m_ClDummy = 1;
++			m_DummyConnectKeepMainActive = false;
+ 			Rcon("crashmeplx");
+ 			if(m_aRconAuthed[0] && !m_aRconAuthed[1])
+ 				RconAuth(m_aRconUsername, m_aRconPassword);
+ 		}
++		else if((Conn == CONN_DUMMY_2 || Conn == CONN_DUMMY_3) && Msg == NETMSG_CON_READY)
++		{
++			const int Index = Conn - CONN_DUMMY_2;
++			m_aDummyConnected[Index] = true;
++			m_aDummyConnecting[Index] = false;
++		}
+ 		else if(Msg == NETMSG_PING)
+ 		{
+ 			CMsgPacker MsgP(NETMSG_PING_REPLY, true);
+@@ -2077,7 +2217,7 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 			{
+ 				m_aRconAuthed[Conn] = ResultInt;
+ 
+-				if(m_aRconAuthed[Conn])
++				if(m_aRconAuthed[Conn] && Conn < NUM_DUMMIES)
+ 					RconAuth(m_aRconUsername, m_aRconPassword, g_Config.m_ClDummy ^ 1);
+ 			}
+ 			if(Conn == CONN_MAIN)
+@@ -2135,7 +2275,7 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 				}
+ 			}
+ 
+-			if(Target)
++			if(Target && Conn < NUM_DUMMIES)
+ 				m_PredictedTime.Update(&m_aInputtimeMarginGraphs[Conn], Target, TimeLeft, CSmoothTime::ADJUSTDIRECTION_UP);
+ 		}
+ 		else if(Msg == NETMSG_SNAP || Msg == NETMSG_SNAPSINGLE || Msg == NETMSG_SNAPEMPTY)
+@@ -2252,22 +2392,22 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
+ 					if(Msg != NETMSG_SNAPEMPTY && TmpBuffer3.AsSnapshot()->Crc() != Crc)
+ 					{
+ 						log_error("client", "snapshot crc error #%d - tick=%d wantedcrc=%d gotcrc=%d compressed_size=%d delta_tick=%d",
+-							m_SnapCrcErrors, GameTick, Crc, TmpBuffer3.AsSnapshot()->Crc(), m_aSnapshotIncomingDataSize[Conn], DeltaTick);
++							m_SnapCrcErrors[Conn], GameTick, Crc, TmpBuffer3.AsSnapshot()->Crc(), m_aSnapshotIncomingDataSize[Conn], DeltaTick);
+ 
+-						m_SnapCrcErrors++;
+-						if(m_SnapCrcErrors > 10)
++						m_SnapCrcErrors[Conn]++;
++						if(m_SnapCrcErrors[Conn] > 10)
+ 						{
+ 							// to many errors, send reset
+ 							m_aAckGameTick[Conn] = -1;
+ 							SendInput();
+-							m_SnapCrcErrors = 0;
++							m_SnapCrcErrors[Conn] = 0;
+ 						}
+ 						return;
+ 					}
+ 					else
+ 					{
+-						if(m_SnapCrcErrors)
+-							m_SnapCrcErrors--;
++						if(m_SnapCrcErrors[Conn])
++							m_SnapCrcErrors[Conn]--;
+ 					}
+ 
+ 					// purge old snapshots
+@@ -2737,6 +2877,20 @@ void CClient::PumpNetwork()
+ 					GameClient()->Echo(aBuf);
+ 				}
+ 			}
++			for(int Conn = CONN_DUMMY_2; Conn <= CONN_DUMMY_3; Conn++)
++			{
++				const int Index = Conn - CONN_DUMMY_2;
++				if(!m_aDummyConnecting[Index] && !m_aDummyConnected[Index])
++					continue;
++				if(m_aNetClient[Conn].State() != NETSTATE_OFFLINE)
++					continue;
++				m_aDummyConnecting[Index] = false;
++				m_aDummyConnected[Index] = false;
++				m_aDummySendConnInfo[Index] = false;
++				char aBuf[256];
++				str_format(aBuf, sizeof(aBuf), "offline dummy connection %d error='%s'", Index + 2, m_aNetClient[Conn].ErrorString());
++				m_pConsole->Print(IConsole::OUTPUT_LEVEL_STANDARD, "client", aBuf, CLIENT_NETWORK_PRINT_ERROR_COLOR);
++			}
+ 		}
+ 
+ 		// check if main was connected
+@@ -2759,6 +2913,19 @@ void CClient::PumpNetwork()
+ 			GameClient()->SendDummyInfo(true);
+ 			SendEnterGame(CONN_DUMMY);
+ 		}
++		for(int Slot = 0; Slot < 2; Slot++)
++		{
++			const int Conn = Slot == 0 ? CONN_DUMMY_2 : CONN_DUMMY_3;
++			if(m_aDummySendConnInfo[Slot] && m_aDummyConnected[Slot] && m_aNetClient[Conn].State() == NETSTATE_ONLINE)
++			{
++				m_aDummySendConnInfo[Slot] = false;
++				SendInfo(Conn);
++				m_aNetClient[Conn].Update();
++				SendReady(Conn);
++				GameClient()->SendDummyInfoFor(Conn);
++				SendEnterGame(Conn);
++			}
++		}
+ 	}
+ 
+ 	// process packets
+@@ -2776,9 +2943,9 @@ void CClient::PumpNetwork()
+ 				ProcessConnlessPacket(&Packet);
+ 				continue;
+ 			}
+-			if(Conn == CONN_MAIN || Conn == CONN_DUMMY)
++			if(Conn == CONN_MAIN || Conn == CONN_DUMMY || Conn == CONN_DUMMY_2 || Conn == CONN_DUMMY_3)
+ 			{
+-				ProcessServerPacket(&Packet, Conn, g_Config.m_ClDummy ^ Conn);
++				ProcessServerPacket(&Packet, Conn, Conn != CONN_MAIN);
+ 			}
+ 		}
+ 	}
+diff --git a/src/engine/client/client.h b/src/engine/client/client.h
+index 80289e3..453e290 100644
+--- a/src/engine/client/client.h
++++ b/src/engine/client/client.h
+@@ -97,7 +97,7 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 	bool m_HaveGlobalTcpAddr = false;
+ 	NETADDR m_GlobalTcpAddr = NETADDR_ZEROED;
+ 
+-	uint64_t m_aSnapshotParts[NUM_DUMMIES] = {0, 0};
++	uint64_t m_aSnapshotParts[NUM_CLIENT_CONNECTIONS] = {0};
+ 	int64_t m_LocalStartTime = 0;
+ 	int64_t m_GlobalStartTime = 0;
+ 
+@@ -105,15 +105,15 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 
+ 	int64_t m_LastRenderTime;
+ 
+-	int m_SnapCrcErrors = 0;
++	int m_SnapCrcErrors[NUM_CLIENT_CONNECTIONS] = {0};
+ 	bool m_AutoScreenshotRecycle = false;
+ 	bool m_AutoStatScreenshotRecycle = false;
+ 	bool m_AutoCSVRecycle = false;
+ 	bool m_EditorActive = false;
+ 
+-	int m_aAckGameTick[NUM_DUMMIES] = {-1, -1};
+-	int m_aCurrentRecvTick[NUM_DUMMIES] = {0, 0};
+-	int m_aRconAuthed[NUM_DUMMIES] = {0, 0};
++	int m_aAckGameTick[NUM_CLIENT_CONNECTIONS] = {-1};
++	int m_aCurrentRecvTick[NUM_CLIENT_CONNECTIONS] = {0};
++	int m_aRconAuthed[NUM_CLIENT_CONNECTIONS] = {0};
+ 	char m_aRconUsername[64] = "";
+ 	char m_aRconPassword[sizeof(g_Config.m_SvRconPassword)] = "";
+ 	int m_UseTempRconCommands = 0;
+@@ -131,8 +131,8 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 	// pinging
+ 	int64_t m_PingStartTime = 0;
+ 
+-	char m_aTimeoutCodes[NUM_DUMMIES][32] = {"", ""};
+-	bool m_aDidPostConnect[NUM_DUMMIES] = {false, false};
++	char m_aTimeoutCodes[NUM_CLIENT_CONNECTIONS][32] = {};
++	bool m_aDidPostConnect[NUM_CLIENT_CONNECTIONS] = {false};
+ 	bool m_GenerateTimeoutSeed = true;
+ 
+ 	char m_aCmdConnect[256] = "";
+@@ -167,7 +167,7 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 	std::shared_ptr<IHttpRequest> m_pDDNetInfoTask = nullptr;
+ 
+ 	// time
+-	CSmoothTime m_aGameTime[NUM_DUMMIES];
++	CSmoothTime m_aGameTime[NUM_CLIENT_CONNECTIONS];
+ 	CSmoothTime m_PredictedTime;
+ 
+ 	// input
+@@ -178,32 +178,36 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 		int64_t m_PredictedTime; // prediction latency when we sent this input
+ 		int64_t m_PredictionMargin; // prediction margin when we sent this input
+ 		int64_t m_Time;
+-	} m_aInputs[NUM_DUMMIES][200];
++	} m_aInputs[NUM_CLIENT_CONNECTIONS][200];
+ 
+-	int m_aCurrentInput[NUM_DUMMIES] = {0, 0};
++	int m_aCurrentInput[NUM_CLIENT_CONNECTIONS] = {0};
+ 	bool m_LastDummy = false;
+ 	bool m_DummySendConnInfo = false;
+ 	bool m_DummyConnecting = false;
+ 	bool m_DummyConnected = false;
++	bool m_aDummyConnected[NUM_CLIENT_CONNECTIONS - NUM_DUMMIES] = {false, false};
++	bool m_aDummyConnecting[NUM_CLIENT_CONNECTIONS - NUM_DUMMIES] = {false, false};
++	bool m_aDummySendConnInfo[NUM_CLIENT_CONNECTIONS - NUM_DUMMIES] = {false, false};
+ 	float m_LastDummyConnectTime = 0.0f;
+ 	bool m_DummyReconnectOnReload = false;
+ 	bool m_DummyDeactivateOnReconnect = false;
++	bool m_DummyConnectKeepMainActive = false;
+ #if defined(CONF_PLATFORM_IOS)
+ 	bool m_DummyReconnectOnResume = false;
+ #endif
+ 
+ 	// graphs
+-	CGraph m_aInputtimeMarginGraphs[NUM_DUMMIES];
+-	CGraph m_aGametimeMarginGraphs[NUM_DUMMIES];
++	CGraph m_aInputtimeMarginGraphs[NUM_CLIENT_CONNECTIONS];
++	CGraph m_aGametimeMarginGraphs[NUM_CLIENT_CONNECTIONS];
+ 	CGraph m_FpsGraph;
+ 
+ 	// the game snapshots are modifiable by the game
+-	CSnapshotStorage m_aSnapshotStorage[NUM_DUMMIES];
+-	CSnapshotStorage::CHolder *m_aapSnapshots[NUM_DUMMIES][NUM_SNAPSHOT_TYPES];
++	CSnapshotStorage m_aSnapshotStorage[NUM_CLIENT_CONNECTIONS];
++	CSnapshotStorage::CHolder *m_aapSnapshots[NUM_CLIENT_CONNECTIONS][NUM_SNAPSHOT_TYPES];
+ 
+-	int m_aReceivedSnapshots[NUM_DUMMIES] = {0, 0};
+-	char m_aaSnapshotIncomingData[NUM_DUMMIES][CSnapshot::MAX_SIZE];
+-	int m_aSnapshotIncomingDataSize[NUM_DUMMIES] = {0, 0};
++	int m_aReceivedSnapshots[NUM_CLIENT_CONNECTIONS] = {0};
++	char m_aaSnapshotIncomingData[NUM_CLIENT_CONNECTIONS][CSnapshot::MAX_SIZE];
++	int m_aSnapshotIncomingDataSize[NUM_CLIENT_CONNECTIONS] = {0};
+ 
+ 	CSnapshotStorage::CHolder m_aDemorecSnapshotHolders[NUM_SNAPSHOT_TYPES];
+ 	CSnapshotBuffer m_aaDemorecSnapshotData[NUM_SNAPSHOT_TYPES][2];
+@@ -277,6 +281,9 @@ class CClient : public IClient, public CDemoPlayer::IListener
+ 
+ 	// For DummyName function
+ 	char m_aAutomaticDummyName[MAX_NAME_LENGTH];
++	bool m_ReconnectExtraDummiesOnReload = false;
++
++	void DisconnectDummyExtra(int Conn, const char *pReason = nullptr);
+ 
+ public:
+ 	IConfigManager *ConfigManager() { return m_pConfigManager; }
+@@ -332,7 +339,7 @@ public:
+ 	void SetState(EClientState State);
+ 
+ 	// called when the map is loaded and we should init for a new round
+-	void OnEnterGame(bool Dummy);
++	void OnEnterGame(int Conn);
+ 	void EnterGame(int Conn) override;
+ 
+ 	// called once after being ingame for 1 second
+@@ -344,7 +351,10 @@ public:
+ 
+ 	void DummyDisconnect(const char *pReason) override;
+ 	void DummyConnect() override;
++	void DummyConnectCount(int Count) override;
++	void DummyDisconnectCount(int Count) override;
+ 	bool DummyConnected() const override;
++	bool DummyConnectionConnected(int Conn) const override;
+ 	bool DummyConnecting() const override;
+ 	bool DummyConnectingDelayed() const override;
+ 	bool DummyAllowed() const override;
+@@ -359,6 +369,7 @@ public:
+ 
+ 	int GetPredictionTime() override;
+ 	CSnapItem SnapGetItem(int SnapId, int Index) const override;
++	const CSnapshot *SnapshotForConnection(int Conn, int SnapId) const override;
+ 	int GetPredictionTick() override;
+ 	const void *SnapFindItem(int SnapId, int Type, int Id) const override;
+ 	int SnapNumItems(int SnapId) const override;
+diff --git a/src/engine/client/enums.h b/src/engine/client/enums.h
+index 45a475f..dc4c577 100644
+--- a/src/engine/client/enums.h
++++ b/src/engine/client/enums.h
+@@ -6,6 +6,7 @@
+ enum
+ {
+ 	NUM_DUMMIES = 2,
++	NUM_CLIENT_CONNECTIONS = 4,
+ };
+ 
+ #endif
 diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
-index a714bf6e2b05aaef6299bede49fc309895334c30..3205fb5d76537e7a93ea2569936e10bbd97416e0 100644
+index a714bf6..3a581d5 100644
 --- a/src/engine/shared/config_variables.h
 +++ b/src/engine/shared/config_variables.h
-@@ -264,6 +264,20 @@ MACRO_CONFIG_INT(ClDummyControl, cl_dummy_control, 0, 0, 1, CFGFLAG_CLIENT | CFG
+@@ -264,6 +264,29 @@ MACRO_CONFIG_INT(ClDummyControl, cl_dummy_control, 0, 0, 1, CFGFLAG_CLIENT | CFG
  MACRO_CONFIG_INT(ClDummyJump, cl_dummy_jump, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is jumping (requires cl_dummy_control 1)")
  MACRO_CONFIG_INT(ClDummyFire, cl_dummy_fire, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is firing (requires cl_dummy_control 1)")
  MACRO_CONFIG_INT(ClDummyHook, cl_dummy_hook, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is hooking (requires cl_dummy_control 1)")
 +MACRO_CONFIG_INT(ClLocalBot, cl_local_bot, 0, 0, 1, CFGFLAG_CLIENT, "Dummy bot controls only the dummy tee")
++MACRO_CONFIG_INT(ClLocalBotAutoConnect, cl_local_bot_auto_connect, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Automatically connect the supported dummy when the main client is online")
++MACRO_CONFIG_INT(ClLocalBotCount, cl_local_bot_count, 1, 0, 3, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Number of local dummy bots to connect")
++MACRO_CONFIG_INT(ClLocalBotAdvancedAI, cl_local_bot_advanced_ai, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Use Advanced AI in parallel with the legacy bot")
++MACRO_CONFIG_INT(ClLocalBotAdvancedDepth, cl_local_bot_advanced_depth, 25, 5, 50, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Advanced AI physics simulation depth")
++MACRO_CONFIG_INT(ClLocalBotAdvancedPlans, cl_local_bot_advanced_plans, 48, 24, 72, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Maximum Advanced AI plans per decision")
++MACRO_CONFIG_INT(ClLocalBotAdvancedMemory, cl_local_bot_advanced_memory, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable Advanced AI target and stuck memory")
++MACRO_CONFIG_INT(ClLocalBotAdvancedTeamwork, cl_local_bot_advanced_teamwork, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Prioritize frozen tees and the owner in Advanced AI")
++MACRO_CONFIG_INT(ClLocalBotAdvancedHook, cl_local_bot_advanced_hook, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable predictive hook planning in Advanced AI")
++MACRO_CONFIG_INT(ClLocalBotDebug, cl_local_bot_debug, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show the local bot debug overlay")
 +MACRO_CONFIG_INT(ClLocalBotAttack, cl_local_bot_attack, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot attacks the closest tee")
 +MACRO_CONFIG_INT(ClLocalBotHook, cl_local_bot_hook, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot uses the hook")
 +MACRO_CONFIG_INT(ClLocalBotHammer, cl_local_bot_hammer, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot uses the hammer")
-+MACRO_CONFIG_INT(ClLocalBotVsBots, cl_local_bot_vs_bots, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot may attack other tees")
++MACRO_CONFIG_INT(ClLocalBotVsBots, cl_local_bot_vs_bots, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Allow attacking server-marked bots")
 +MACRO_CONFIG_INT(ClLocalBotDepth, cl_local_bot_depth, 25, 5, 50, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Dummy bot lookahead in ticks")
 +MACRO_CONFIG_INT(ClLocalBotPopulation, cl_local_bot_population, 45, 30, 150, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Plans the dummy bot tries per decision")
 +MACRO_CONFIG_INT(ClLocalBotReplan, cl_local_bot_replan, 3, 1, 15, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Ticks between dummy bot decisions")
@@ -45,12 +793,25 @@ index a714bf6e2b05aaef6299bede49fc309895334c30..3205fb5d76537e7a93ea2569936e10bb
  
  // start menu
  MACRO_CONFIG_INT(ClShowStartMenuImages, cl_show_start_menu_images, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show start menu images")
+diff --git a/src/engine/shared/translation_context.h b/src/engine/shared/translation_context.h
+index 4feb487..be9754b 100644
+--- a/src/engine/shared/translation_context.h
++++ b/src/engine/shared/translation_context.h
+@@ -85,7 +85,7 @@ public:
+ 	int m_aDamageTaken[MAX_CLIENTS];
+ 	float m_aDamageTakenTick[MAX_CLIENTS];
+ 
+-	int m_aLocalClientId[NUM_DUMMIES];
++	int m_aLocalClientId[NUM_CLIENT_CONNECTIONS];
+ 
+ 	bool m_ShouldSendGameInfo;
+ 	int m_GameStateFlags7;
 diff --git a/src/game/bot_brain.cpp b/src/game/bot_brain.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6945a6987
+index 0000000..86960f7
 --- /dev/null
 +++ b/src/game/bot_brain.cpp
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,289 @@
 +#include "bot_brain.h"
 +
 +#include <game/collision.h>
@@ -65,11 +826,18 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +
 +bool CBotBrain::IsDanger(const CCollision *pCollision, vec2 Pos)
 +{
-+	const int Index = pCollision->GetPureMapIndex(Pos);
-+	for(int Tile : {pCollision->GetTileIndex(Index), pCollision->GetFrontTileIndex(Index)})
++	constexpr float Radius = CCharacterCore::PhysicalSize();
++	for(float y : {-Radius, 0.0f, Radius})
 +	{
-+		if(Tile == TILE_FREEZE || Tile == TILE_DFREEZE || Tile == TILE_LFREEZE || Tile == TILE_DEATH)
-+			return true;
++		for(float x : {-Radius, 0.0f, Radius})
++		{
++			const int Index = pCollision->GetPureMapIndex(Pos + vec2(x, y));
++			for(int Tile : {pCollision->GetTileIndex(Index), pCollision->GetFrontTileIndex(Index)})
++			{
++				if(Tile == TILE_FREEZE || Tile == TILE_DFREEZE || Tile == TILE_LFREEZE || Tile == TILE_DEATH)
++					return true;
++			}
++		}
 +	}
 +	return false;
 +}
@@ -92,7 +860,7 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +
 +const char *BotModeName(int Mode)
 +{
-+	static const char *s_apNames[NUM_BOTMODES] = {"Блокер", "Хелпер (всем)", "Блок + анфриз", "Dummy helper", "Телохранитель", "Пассивный", "Смешанный"};
++	static const char *s_apNames[NUM_BOTMODES] = {"Блокер", "Хелпер (всем)", "Блок + анфриз", "Пілот: супровід і допомога", "Телохранитель", "Пассивный", "Смешанный"};
 +	return Mode >= 0 && Mode < NUM_BOTMODES ? s_apNames[Mode] : "?";
 +}
 +
@@ -118,7 +886,7 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +		return Best;
 +	};
 +	const auto Frozen = [](const CBotCandidate &C) { return C.m_Frozen; };
-+	const auto Enemy = [](const CBotCandidate &C) { return !C.m_Frozen && C.m_Attackable && !C.m_Owner; };
++	const auto Enemy = [](const CBotCandidate &C) { return !C.m_Frozen && C.m_Attackable && !C.m_Owner && !C.m_Friendly; };
 +	const auto Choice = [](int Id, EBotIntent Intent) { return CBotChoice{Id, Id < 0 ? EBotIntent::NONE : Intent}; };
 +
 +	CBotChoice Result;
@@ -213,6 +981,9 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +		aAims[3] = View.m_pTarget->m_Pos - View.m_pSelf->m_Pos;
 +
 +	const int Hooks = Params.m_Hook ? 4 : 0;
++	const int SimulationTicks = std::max(1, Params.m_Depth + DelayTicks);
++	// Bound worst-case physics work per decision on slower devices.
++	const int Population = std::min(Params.m_Population, std::max(30, 4500 / SimulationTicks));
 +	const auto Make = [&](int Direction, int Jump, int Hook) {
 +		CAction Action;
 +		Action.m_Direction = Direction;
@@ -245,7 +1016,7 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +				Try(Action, Action);
 +			}
 +	// The rest of the population: random two-step plans.
-+	for(; Tried < Params.m_Population; Tried++)
++	for(; Tried < Population; Tried++)
 +		Try(Random(), Random());
 +	return Best;
 +}
@@ -332,10 +1103,10 @@ index 0000000000000000000000000000000000000000..75cd2640463c2fcfd03cd1a7111eebe6
 +}
 diff --git a/src/game/bot_brain.h b/src/game/bot_brain.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1a4c9ec20604cfff17332cb4b50a468277b7095
+index 0000000..b24e4c3
 --- /dev/null
 +++ b/src/game/bot_brain.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,102 @@
 +#ifndef GAME_BOT_BRAIN_H
 +#define GAME_BOT_BRAIN_H
 +
@@ -373,6 +1144,7 @@ index 0000000000000000000000000000000000000000..b1a4c9ec20604cfff17332cb4b50a468
 +	bool m_Frozen;
 +	bool m_Owner; // the player this bot belongs to
 +	bool m_Attackable;
++	bool m_Friendly;
 +};
 +
 +struct CBotChoice
@@ -437,39 +1209,12 @@ index 0000000000000000000000000000000000000000..b1a4c9ec20604cfff17332cb4b50a468
 +};
 +
 +#endif
-diff --git a/src/game/client/components/controls.cpp b/src/game/client/components/controls.cpp
-index fdefe64efaa55328020f5c32589e87dc76bd4a51..837eeb089912c3d23a28e6c3fc963cda78365158 100644
---- a/src/game/client/components/controls.cpp
-+++ b/src/game/client/components/controls.cpp
-@@ -382,6 +382,22 @@ int CControls::SnapInput(int *pData)
- 		Send = Send || (GameClient()->m_Snap.m_pLocalCharacter && GameClient()->m_Snap.m_pLocalCharacter->m_Weapon == WEAPON_NINJA && (m_aInputData[g_Config.m_ClDummy].m_Direction || m_aInputData[g_Config.m_ClDummy].m_Jump || m_aInputData[g_Config.m_ClDummy].m_Hook));
- 	}
- 
-+	// practice bot controls only the dummy connection
-+	if(g_Config.m_ClDummy == 1 && GameClient()->Client()->DummyConnected() &&
-+		m_aInputData[g_Config.m_ClDummy].m_PlayerFlags & PLAYERFLAG_PLAYING)
-+	{
-+		CNetObj_PlayerInput BotInput = m_aInputData[g_Config.m_ClDummy];
-+		if(GameClient()->m_LocalBot.Apply(&BotInput))
-+		{
-+			// keep the fire counter so switching the bot off does not shoot
-+			m_aInputData[g_Config.m_ClDummy].m_Fire = BotInput.m_Fire;
-+			m_aLastData[g_Config.m_ClDummy] = BotInput;
-+			m_LastSendTime = time_get();
-+			mem_copy(pData, &BotInput, sizeof(BotInput));
-+			return sizeof(BotInput);
-+		}
-+	}
-+
- 	// copy and return size
- 	m_aLastData[g_Config.m_ClDummy] = m_aInputData[g_Config.m_ClDummy];
- 
 diff --git a/src/game/client/components/local_bot.cpp b/src/game/client/components/local_bot.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d142b8997
+index 0000000..1b870db
 --- /dev/null
 +++ b/src/game/client/components/local_bot.cpp
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,400 @@
 +#include "local_bot.h"
 +
 +#include <base/math.h>
@@ -492,7 +1237,24 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +
 +bool CLocalBot::Allowed() const
 +{
-+	return Client()->State() == IClient::STATE_ONLINE && Client()->DummyConnected();
++	return Allowed(IClient::CONN_DUMMY);
++}
++
++bool CLocalBot::Allowed(int Conn) const
++{
++	return Client()->State() == IClient::STATE_ONLINE && Client()->DummyConnectionConnected(Conn);
++}
++
++void CLocalBot::OnUpdate()
++{
++	if(g_Config.m_ClLocalBotAutoConnect && Client()->State() == IClient::STATE_ONLINE &&
++		Client()->DummyAllowed())
++	{
++		Client()->DummyConnectCount(g_Config.m_ClLocalBotCount);
++	}
++	for(int Conn = IClient::CONN_DUMMY; Conn <= IClient::CONN_DUMMY_3; ++Conn)
++		if(!Client()->DummyConnectionConnected(Conn))
++			m_aAgents[Conn] = CBotAgent();
 +}
 +
 +void CLocalBot::OnReset()
@@ -500,7 +1262,8 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +	m_MenuOpen = false;
 +	m_Click = false;
 +	m_Blocked = false;
-+	m_Brain.Reset();
++	for(CBotAgent &Agent : m_aAgents)
++		Agent = CBotAgent();
 +}
 +
 +CBotParams CLocalBot::Params() const
@@ -518,52 +1281,177 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +	return Params;
 +}
 +
-+bool CLocalBot::Apply(CNetObj_PlayerInput *pInput)
++bool CLocalBot::Apply(CNetObj_PlayerInput *pInput, int Conn)
 +{
-+	if(!g_Config.m_ClLocalBot || !Allowed())
++	if(Conn <= IClient::CONN_MAIN || Conn >= NUM_CLIENT_CONNECTIONS)
++		return false;
++
++	CBotAgent &Agent = m_aAgents[Conn];
++	if(!g_Config.m_ClLocalBot || !Allowed(Conn))
 +	{
-+		m_Brain.Reset();
++		Agent.m_Brain.Reset();
++		Agent.m_AdvancedAI.Reset();
++		Agent.m_DebugActive = false;
 +		return false;
 +	}
 +
-+	const int Self = GameClient()->m_aLocalIds[1];
-+	if(Self < 0 || !GameClient()->m_Snap.m_pLocalCharacter || GameClient()->m_Snap.m_SpecInfo.m_Active)
-+		return false;
-+
-+	const int Now = Client()->GameTick(g_Config.m_ClDummy);
-+	if(GameClient()->m_aClients[Self].m_Predicted.m_FreezeEnd == 0)
-+		m_FrozenSince = -1;
-+	else if(m_FrozenSince < 0 || Now < m_FrozenSince)
-+		m_FrozenSince = Now;
-+	else if(g_Config.m_ClLocalBotKillDelay > 0 && Now - m_FrozenSince > g_Config.m_ClLocalBotKillDelay * Client()->GameTickSpeed())
++	CCharacterCore aExtraCores[MAX_CLIENTS];
++	const CCharacterCore *apCores[MAX_CLIENTS];
++	bool aActive[MAX_CLIENTS] = {};
++	int aTeams[MAX_CLIENTS];
++	std::fill(std::begin(aTeams), std::end(aTeams), -1);
++	int Self = -1;
++	if(Conn == IClient::CONN_DUMMY)
 +	{
-+		GameClient()->SendKill();
-+		m_FrozenSince = -1;
++		Self = GameClient()->m_aLocalIds[1];
++		if(Self < 0 || Self >= MAX_CLIENTS || !GameClient()->m_Snap.m_aCharacters[Self].m_Active)
++		{
++			Agent.m_DebugActive = false;
++			return false;
++		}
++		for(int i = 0; i < MAX_CLIENTS; ++i)
++		{
++			apCores[i] = &GameClient()->m_aClients[i].m_Predicted;
++			aActive[i] = GameClient()->m_Snap.m_aCharacters[i].m_Active;
++			aTeams[i] = GameClient()->m_Teams.Team(i);
++		}
++	}
++	else
++	{
++		const CSnapshot *pSnap = Client()->SnapshotForConnection(Conn, IClient::SNAP_CURRENT);
++		if(!pSnap)
++		{
++			Agent.m_DebugActive = false;
++			return false;
++		}
++
++		const CNetObj_DDNetCharacter *apExtended[MAX_CLIENTS] = {};
++		for(int Index = 0; Index < pSnap->NumItems(); ++Index)
++		{
++			const CSnapshotItem *pItem = pSnap->GetItem(Index);
++			const int Id = pItem->Id();
++			const int Type = pSnap->GetItemType(Index);
++			if(Type == NETOBJTYPE_PLAYERINFO && Id >= 0 && Id < MAX_CLIENTS)
++			{
++				const CNetObj_PlayerInfo *pInfo = reinterpret_cast<const CNetObj_PlayerInfo *>(pItem->Data());
++				aTeams[Id] = pInfo->m_Team;
++				if(pInfo->m_Local && pInfo->m_ClientId == Id)
++					Self = pInfo->m_ClientId;
++			}
++			else if(Type == NETOBJTYPE_CHARACTER && Id >= 0 && Id < MAX_CLIENTS)
++			{
++				const CNetObj_Character *pCharacter = reinterpret_cast<const CNetObj_Character *>(pItem->Data());
++				aExtraCores[Id].Init(nullptr, Collision(), &GameClient()->m_Teams);
++				aExtraCores[Id].Reset();
++				aExtraCores[Id].Read(reinterpret_cast<const CNetObj_CharacterCore *>(pCharacter));
++				aExtraCores[Id].m_ActiveWeapon = pCharacter->m_Weapon;
++				aExtraCores[Id].m_Id = Id;
++				aExtraCores[Id].m_Tuning = GameClient()->m_aTuning[Conn];
++				apCores[Id] = &aExtraCores[Id];
++				aActive[Id] = true;
++			}
++			else if(Type == NETOBJTYPE_DDNETCHARACTER && Id >= 0 && Id < MAX_CLIENTS)
++			{
++				apExtended[Id] = reinterpret_cast<const CNetObj_DDNetCharacter *>(pItem->Data());
++			}
++		}
++		for(int i = 0; i < MAX_CLIENTS; ++i)
++			if(apExtended[i] && aActive[i])
++				aExtraCores[i].ReadDDNet(apExtended[i]);
++		if(Self < 0 || Self >= MAX_CLIENTS || !aActive[Self])
++		{
++			Agent.m_DebugActive = false;
++			return false;
++		}
++	}
++
++	const CCharacterCore *pSelf = Conn == IClient::CONN_DUMMY ? &GameClient()->m_aClients[Self].m_Predicted : &aExtraCores[Self];
++	if(!pSelf)
++	{
++		Agent.m_DebugActive = false;
++		return false;
++	}
++
++	const int Now = Client()->GameTick(Conn);
++	if(pSelf->m_FreezeEnd == 0)
++		Agent.m_FrozenSince = -1;
++	else if(Agent.m_FrozenSince < 0 || Now < Agent.m_FrozenSince)
++		Agent.m_FrozenSince = Now;
++	else if(g_Config.m_ClLocalBotKillDelay > 0 && Now - Agent.m_FrozenSince > g_Config.m_ClLocalBotKillDelay * Client()->GameTickSpeed())
++	{
++		GameClient()->SendKill(Conn);
++		Agent.m_FrozenSince = -1;
 +	}
 +
 +	// the main tee of this player is the owner for follow modes
 +	const int Owner = GameClient()->m_aLocalIds[0];
 +	CBotCandidate aCandidates[MAX_CLIENTS];
 +	int Num = 0;
++	const int SelfTeam = aTeams[Self];
 +	for(int i = 0; i < MAX_CLIENTS; i++)
 +	{
-+		if(i == Self || !GameClient()->m_Snap.m_aCharacters[i].m_Active || GameClient()->m_Teams.Team(i) != GameClient()->m_Teams.Team(Self))
++		if(i == Self || !aActive[i])
 +			continue;
-+		const CCharacterCore &Core = GameClient()->m_aClients[i].m_Predicted;
-+		aCandidates[Num++] = {i, Core.m_Pos, Core.m_FreezeEnd != 0, i == Owner, g_Config.m_ClLocalBotAttack != 0};
++		const CCharacterCore &Core = *apCores[i];
++		const bool IsOwner = i == Owner;
++		const int CandidateTeam = aTeams[i];
++		const bool Friendly = IsOwner || GameClient()->m_aClients[i].m_Friend ||
++			(SelfTeam < 0 || CandidateTeam < 0 || (SelfTeam > 0 && CandidateTeam == SelfTeam));
++		const bool IsBot = !g_Config.m_ClLocalBotVsBots &&
++			(Client()->m_TranslationContext.m_aClients[i].m_PlayerFlags7 & protocol7::PLAYERFLAG_BOT) != 0;
++		const bool Attackable = g_Config.m_ClLocalBotAttack && (!IsBot || g_Config.m_ClLocalBotVsBots) && !Friendly;
++		aCandidates[Num++] = {i, Core.m_Pos, Core.m_FreezeEnd != 0 || Core.m_DeepFrozen || Core.m_LiveFrozen, IsOwner, Attackable, Friendly};
++	}
++	for(int PreviousConn = IClient::CONN_DUMMY; PreviousConn < Conn; ++PreviousConn)
++	{
++		const CBotAgent &PreviousAgent = m_aAgents[PreviousConn];
++		if(!PreviousAgent.m_DebugActive || PreviousAgent.m_DebugTargetId < 0)
++			continue;
++		for(int i = 0; i < Num; ++i)
++			if(aCandidates[i].m_Id == PreviousAgent.m_DebugTargetId && !aCandidates[i].m_Owner)
++			{
++				aCandidates[i].m_Attackable = false;
++				aCandidates[i].m_Frozen = false;
++			}
 +	}
 +	const int Mode = g_Config.m_ClLocalBotMode == BOTMODE_MIXED ? BOTMODE_BLOCK_HELP : g_Config.m_ClLocalBotMode;
-+	const CBotChoice Choice = BotPickTarget(Mode, GameClient()->m_aClients[Self].m_Predicted.m_Pos, aCandidates, Num, g_Config.m_ClLocalBotFollow);
++	const CBotChoice Choice = BotPickTarget(Mode, pSelf->m_Pos, aCandidates, Num, g_Config.m_ClLocalBotFollow);
 +	const int Target = Choice.m_Id;
 +	CBotView View;
-+	View.m_pSelf = &GameClient()->m_aClients[Self].m_Predicted;
++	View.m_pSelf = pSelf;
 +	View.m_SelfId = Self;
-+	View.m_pTarget = Target >= 0 ? &GameClient()->m_aClients[Target].m_Predicted : nullptr;
++	View.m_pTarget = Target >= 0 ? apCores[Target] : nullptr;
 +	View.m_TargetId = Target;
 +	View.m_Intent = Choice.m_Intent;
 +	View.m_pCollision = Collision();
 +	View.m_pTeams = &GameClient()->m_Teams;
-+	m_Brain.Step(Client()->PredGameTick(g_Config.m_ClDummy), View, Params(), pInput);
++	const int Tick = Client()->PredGameTick(Conn);
++	CBotParams BotSettings = Params();
++	if(g_Config.m_ClLocalBotAdvancedAI)
++	{
++		Agent.m_Brain.Reset();
++		BotSettings.m_Depth = g_Config.m_ClLocalBotAdvancedDepth;
++		BotSettings.m_Population = g_Config.m_ClLocalBotAdvancedPlans;
++		BotSettings.m_Hook = g_Config.m_ClLocalBotAdvancedHook;
++		Agent.m_AdvancedAI.Step(Tick, g_Config.m_ClLocalBotMode, View, aCandidates, Num, apCores,
++			g_Config.m_ClLocalBotAdvancedMemory, g_Config.m_ClLocalBotAdvancedTeamwork, BotSettings,
++			pInput, &Agent.m_DebugTargetId, &Agent.m_DebugIntent);
++	}
++	else
++	{
++		Agent.m_AdvancedAI.Reset();
++		Agent.m_Brain.Step(Tick, View, BotSettings, pInput);
++	}
++	Agent.m_DebugActive = true;
++	if(!g_Config.m_ClLocalBotAdvancedAI)
++	{
++		Agent.m_DebugTargetId = Target;
++		Agent.m_DebugIntent = Choice.m_Intent;
++	}
++	Agent.m_DebugDirection = pInput->m_Direction;
++	Agent.m_DebugJump = pInput->m_Jump != 0;
++	Agent.m_DebugHook = pInput->m_Hook != 0;
++	Agent.m_DebugHammer = (pInput->m_Fire & 1) != 0;
 +	return true;
 +}
 +
@@ -614,6 +1502,7 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +
 +void CLocalBot::OnRender()
 +{
++	RenderDebugOverlay();
 +	if(!m_MenuOpen)
 +		return;
 +
@@ -659,6 +1548,43 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +	m_Click = false;
 +}
 +
++void CLocalBot::RenderDebugOverlay()
++{
++	if(!g_Config.m_ClLocalBotDebug || !g_Config.m_ClLocalBot)
++		return;
++
++	Ui()->MapScreen();
++	const float x = 10.0f;
++	const float y = 20.0f;
++	CUIRect Panel = {x, y, 360.0f, 118.0f};
++	Panel.Draw(ColorRGBA(0.02f, 0.02f, 0.03f, 0.78f), IGraphics::CORNER_ALL, 5.0f);
++
++	TextRender()->Text(x + 8.0f, y + 7.0f, 14.0f, "Локальний бот — налагодження");
++	for(int Conn = IClient::CONN_DUMMY; Conn <= IClient::CONN_DUMMY_3; ++Conn)
++	{
++		const CBotAgent &Agent = m_aAgents[Conn];
++		if(!Agent.m_DebugActive)
++			continue;
++		const char *pDirection = Agent.m_DebugDirection < 0 ? "ліворуч" : Agent.m_DebugDirection > 0 ? "праворуч" : "стоїть";
++		const char *pReason = Agent.m_DebugIntent == EBotIntent::HELP ? "розморожує" :
++			Agent.m_DebugIntent == EBotIntent::ATTACK ? "обирає суперника" :
++			Agent.m_DebugIntent == EBotIntent::FOLLOW ? "супроводжує власника" : "немає цілі";
++		char aLine[256];
++		if(Agent.m_DebugTargetId >= 0 && Agent.m_DebugTargetId < MAX_CLIENTS)
++		{
++			str_format(aLine, sizeof(aLine), "Bot %d: %s%s%s%s | #%d %s — %s", Conn, pDirection,
++				Agent.m_DebugJump ? ", jump" : "", Agent.m_DebugHook ? ", hook" : "", Agent.m_DebugHammer ? ", hammer" : "",
++				Agent.m_DebugTargetId, GameClient()->m_aClients[Agent.m_DebugTargetId].m_aName, pReason);
++		}
++		else
++		{
++			str_format(aLine, sizeof(aLine), "Bot %d: %s%s%s%s | no target — %s", Conn, pDirection,
++				Agent.m_DebugJump ? ", jump" : "", Agent.m_DebugHook ? ", hook" : "", Agent.m_DebugHammer ? ", hammer" : "", pReason);
++		}
++		TextRender()->Text(x + 8.0f, y + 30.0f + (Conn - 1) * 25.0f, 12.0f, aLine);
++	}
++}
++
 +void CLocalBot::OpenMenu()
 +{
 +	m_MenuOpen = true;
@@ -691,17 +1617,19 @@ index 0000000000000000000000000000000000000000..432a0083ed5355851ed84efa5cd8c05d
 +}
 diff --git a/src/game/client/components/local_bot.h b/src/game/client/components/local_bot.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ddb0e4a850ee70336f56d7ba94a7b98dfb3db9d
+index 0000000..d4d8031
 --- /dev/null
 +++ b/src/game/client/components/local_bot.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,62 @@
 +#ifndef GAME_CLIENT_COMPONENTS_LOCAL_BOT_H
 +#define GAME_CLIENT_COMPONENTS_LOCAL_BOT_H
 +
 +#include <base/vmath.h>
 +
++#include <engine/client/enums.h>
 +#include <generated/protocol.h>
 +
++#include <game/advanced_bot_ai.h>
 +#include <game/bot_brain.h>
 +#include <game/client/component.h>
 +
@@ -711,6 +1639,7 @@ index 0000000000000000000000000000000000000000..7ddb0e4a850ee70336f56d7ba94a7b98
 +{
 +public:
 +	int Sizeof() const override { return sizeof(*this); }
++	void OnUpdate() override;
 +	void OnReset() override;
 +	void OnRender() override;
 +	bool OnInput(const IInput::CEvent &Event) override;
@@ -719,15 +1648,28 @@ index 0000000000000000000000000000000000000000..7ddb0e4a850ee70336f56d7ba94a7b98
 +	bool OnTouchState(std::vector<IInput::CTouchFingerState> &vTouchFingerStates) override;
 +	void OpenMenu();
 +	bool Allowed() const;
++	bool Allowed(int Conn) const;
 +
 +	// Overrides pInput and returns true while the bot is in control.
-+	bool Apply(CNetObj_PlayerInput *pInput);
++	bool Apply(CNetObj_PlayerInput *pInput, int Conn);
 +
 +	CBotParams Params() const;
 +
 +private:
-+	CBotBrain m_Brain;
-+	int m_FrozenSince = -1;
++	struct CBotAgent
++	{
++		CBotBrain m_Brain;
++		CAdvancedBotAI m_AdvancedAI;
++		int m_FrozenSince = -1;
++		bool m_DebugActive = false;
++		int m_DebugTargetId = -1;
++		EBotIntent m_DebugIntent = EBotIntent::NONE;
++		int m_DebugDirection = 0;
++		bool m_DebugJump = false;
++		bool m_DebugHook = false;
++		bool m_DebugHammer = false;
++	};
++	CBotAgent m_aAgents[NUM_CLIENT_CONNECTIONS];
 +
 +	// right shift menu
 +	bool m_MenuOpen = false;
@@ -737,31 +1679,34 @@ index 0000000000000000000000000000000000000000..7ddb0e4a850ee70336f56d7ba94a7b98
 +	vec2 m_Mouse = vec2(400.0f, 300.0f);
 +
 +	bool Button(float x, float y, float w, const char *pText, bool Active);
++	void RenderDebugOverlay();
 +};
 +
 +#endif
 diff --git a/src/game/client/components/menus.h b/src/game/client/components/menus.h
-index 479b8bc9ec865dbf609bf7a1571351ce6f37e0d4..5d3667b96ecb00284209e803fca8036412f87d1d 100644
+index 479b8bc..26e960a 100644
 --- a/src/game/client/components/menus.h
 +++ b/src/game/client/components/menus.h
-@@ -52,6 +52,7 @@ public:
+@@ -52,6 +52,8 @@ public:
  	int DoButton_MenuTab(CButtonContainer *pButtonContainer, const char *pText, int Checked, const CUIRect *pRect, int Corners, SUIAnimator *pAnimator = nullptr, const ColorRGBA *pDefaultColor = nullptr, const ColorRGBA *pActiveColor = nullptr, const ColorRGBA *pHoverColor = nullptr, float EdgeRounding = 10.0f, const CCommunityIcon *pCommunityIcon = nullptr);
  
  	int DoButton_CheckBox_Common(const void *pId, const char *pText, const char *pBoxText, const CUIRect *pRect, unsigned Flags);
 +	void RenderSettingsBot(CUIRect MainView);
++	void RenderSettingsAdvancedAI(CUIRect MainView);
  	int DoButton_CheckBox(const void *pId, const char *pText, int Checked, const CUIRect *pRect);
  	int DoButton_CheckBoxAutoVMarginAndSet(const void *pId, const char *pText, int *pValue, CUIRect *pRect, float VMargin);
  	int DoButton_CheckBox_Number(const void *pId, const char *pText, int Checked, const CUIRect *pRect);
-@@ -717,6 +718,7 @@ public:
+@@ -717,6 +719,8 @@ public:
  		SETTINGS_DDNET,
  		SETTINGS_ASSETS,
  		SETTINGS_CREDITS,
 +		SETTINGS_BOT,
++		SETTINGS_ADVANCED_AI,
  
  		SETTINGS_LENGTH,
  	};
 diff --git a/src/game/client/components/menus_ingame.cpp b/src/game/client/components/menus_ingame.cpp
-index b22a5304a760c54e477f22c365d44a0ec1b560d6..0d7e61da0b0d9c4e73d1e6f07eccce36fe2a5165 100644
+index b22a530..0d7e61d 100644
 --- a/src/game/client/components/menus_ingame.cpp
 +++ b/src/game/client/components/menus_ingame.cpp
 @@ -56,6 +56,15 @@ void CMenus::RenderGame(CUIRect MainView)
@@ -781,20 +1726,21 @@ index b22a5304a760c54e477f22c365d44a0ec1b560d6..0d7e61da0b0d9c4e73d1e6f07eccce36
  	static CButtonContainer s_DisconnectButton;
  	if(DoButton_Menu(&s_DisconnectButton, Localize("Disconnect"), 0, &Button))
 diff --git a/src/game/client/components/menus_settings.cpp b/src/game/client/components/menus_settings.cpp
-index 1efc771220042d258f3962889e7b1d4715a48f95..478daa209c39b1fba06dbd670bcd63ae117abbec 100644
+index 1efc771..44795c9 100644
 --- a/src/game/client/components/menus_settings.cpp
 +++ b/src/game/client/components/menus_settings.cpp
-@@ -51,7 +51,8 @@ void CMenus::RenderSettings(CUIRect MainView)
+@@ -51,7 +51,9 @@ void CMenus::RenderSettings(CUIRect MainView)
  		Localize("Sound"),
  		Localize("DDNet"),
  		Localize("Assets"),
 -		Localize("Credits")};
 +		Localize("Credits"),
-+		"Бот"};
++		"Бот",
++		"Advanced AI"};
  	static CButtonContainer s_aTabButtons[SETTINGS_LENGTH];
  
  	for(int i = 0; i < SETTINGS_LENGTH; i++)
-@@ -120,6 +121,11 @@ void CMenus::RenderSettings(CUIRect MainView)
+@@ -120,6 +122,16 @@ void CMenus::RenderSettings(CUIRect MainView)
  		GameClient()->m_MenuBackground.ChangePosition(CMenuBackground::POS_SETTINGS_CREDITS);
  		RenderSettingsCredits(MainView);
  	}
@@ -803,10 +1749,15 @@ index 1efc771220042d258f3962889e7b1d4715a48f95..478daa209c39b1fba06dbd670bcd63ae
 +		GameClient()->m_MenuBackground.ChangePosition(CMenuBackground::POS_SETTINGS_DDNET);
 +		RenderSettingsBot(MainView);
 +	}
++	else if(g_Config.m_UiSettingsPage == SETTINGS_ADVANCED_AI)
++	{
++		GameClient()->m_MenuBackground.ChangePosition(CMenuBackground::POS_SETTINGS_DDNET);
++		RenderSettingsAdvancedAI(MainView);
++	}
  	else
  	{
  		dbg_assert_failed("ui_settings_page invalid");
-@@ -156,6 +162,68 @@ void CMenus::RenderSettings(CUIRect MainView)
+@@ -156,6 +168,141 @@ void CMenus::RenderSettings(CUIRect MainView)
  	}
  }
  
@@ -823,11 +1774,48 @@ index 1efc771220042d258f3962889e7b1d4715a48f95..478daa209c39b1fba06dbd670bcd63ae
 +	Ui()->DoLabel(&Row, "Тренировочный бот", 20.0f, TEXTALIGN_ML);
 +
 +	NextRow();
++	CUIRect Status;
++	CUIRect Actions;
++	Row.VSplitMid(&Status, &Actions, 5.0f);
++	char aDummyCount[64];
++	str_format(aDummyCount, sizeof(aDummyCount), "Кількість dummy: %d / 3", g_Config.m_ClLocalBotCount);
++	Ui()->DoLabel(&Status, aDummyCount, 12.0f, TEXTALIGN_ML);
++	CUIRect AddDummy;
++	CUIRect RemoveDummy;
++	Actions.VSplitMid(&AddDummy, &RemoveDummy, 5.0f);
++	static CButtonContainer s_AddDummyButton;
++	if(DoButton_Menu(&s_AddDummyButton, "Додати", 0, &AddDummy) && g_Config.m_ClLocalBotCount < 3)
++	{
++		g_Config.m_ClLocalBotCount++;
++		Client()->DummyConnectCount(g_Config.m_ClLocalBotCount);
++	}
++	static CButtonContainer s_RemoveDummyButton;
++	if(DoButton_Menu(&s_RemoveDummyButton, "Прибрати", 0, &RemoveDummy) && g_Config.m_ClLocalBotCount > 0)
++	{
++		g_Config.m_ClLocalBotCount--;
++		Client()->DummyDisconnectCount(g_Config.m_ClLocalBotCount);
++	}
++
++	NextRow();
++	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBotCount, &g_Config.m_ClLocalBotCount, &Row, "Кількість dummy ботів", 0, 3);
++
++	NextRow();
++	CUIRect AutoConnectRow;
++	CUIRect DebugRow;
++	Row.VSplitMid(&AutoConnectRow, &DebugRow, 5.0f);
++	static int s_AutoConnect;
++	if(DoButton_CheckBox(&s_AutoConnect, "Автопідключення dummy", g_Config.m_ClLocalBotAutoConnect, &AutoConnectRow))
++		g_Config.m_ClLocalBotAutoConnect ^= 1;
++	static int s_Debug;
++	if(DoButton_CheckBox(&s_Debug, "Debug overlay", g_Config.m_ClLocalBotDebug, &DebugRow))
++		g_Config.m_ClLocalBotDebug ^= 1;
++
++	NextRow();
 +	static int s_Enabled;
-+	if(DoButton_CheckBox(&s_Enabled, "Включить бота", Allowed && g_Config.m_ClLocalBot, &Row))
++	if(DoButton_CheckBox(&s_Enabled, "Увімкнути бота", Allowed && g_Config.m_ClLocalBot, &Row))
 +		g_Config.m_ClLocalBot = Allowed ? !g_Config.m_ClLocalBot : 0;
 +	NextRow();
-+	Ui()->DoLabel(&Row, Allowed ? "Dummy подключён: бот управляет только им" : "Подключи dummy, чтобы включить бота", 12.0f, TEXTALIGN_ML);
++	Ui()->DoLabel(&Row, Allowed ? "Бот керує лише dummy; основний персонаж лишається під твоїм контролем" : "Підключи dummy, щоб увімкнути бота", 12.0f, TEXTALIGN_ML);
 +
 +	NextRow();
 +	static int s_Attack;
@@ -872,11 +1860,47 @@ index 1efc771220042d258f3962889e7b1d4715a48f95..478daa209c39b1fba06dbd670bcd63ae
 +		g_Config.m_ClLocalBotVsBots ^= 1;
 +}
 +
++void CMenus::RenderSettingsAdvancedAI(CUIRect MainView)
++{
++	CUIRect Row;
++	const auto NextRow = [&]() {
++		MainView.HSplitTop(25.0f, &Row, &MainView);
++		MainView.HSplitTop(5.0f, nullptr, &MainView);
++	};
++
++	NextRow();
++	Ui()->DoLabel(&Row, "Advanced AI", 20.0f, TEXTALIGN_ML);
++	NextRow();
++	static int s_Enabled;
++	if(DoButton_CheckBox(&s_Enabled, "Використовувати Advanced AI", g_Config.m_ClLocalBotAdvancedAI, &Row))
++		g_Config.m_ClLocalBotAdvancedAI ^= 1;
++	NextRow();
++	Ui()->DoLabel(&Row, g_Config.m_ClLocalBotAdvancedAI ?
++		"Новий AI активний; вимкни його, щоб повернути старий CBotBrain" :
++		"Вимкнено: працює старий CBotBrain без змін", 12.0f, TEXTALIGN_ML);
++	NextRow();
++	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBotAdvancedDepth, &g_Config.m_ClLocalBotAdvancedDepth, &Row, "Глибина симуляції", 5, 50);
++	NextRow();
++	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBotAdvancedPlans, &g_Config.m_ClLocalBotAdvancedPlans, &Row, "Максимум планів (Android)", 24, 72);
++	NextRow();
++	static int s_Memory;
++	if(DoButton_CheckBox(&s_Memory, "Пам'ять цілі та виявлення застрягання", g_Config.m_ClLocalBotAdvancedMemory, &Row))
++		g_Config.m_ClLocalBotAdvancedMemory ^= 1;
++	NextRow();
++	static int s_Teamwork;
++	if(DoButton_CheckBox(&s_Teamwork, "Командний пріоритет допомоги й супроводу", g_Config.m_ClLocalBotAdvancedTeamwork, &Row))
++		g_Config.m_ClLocalBotAdvancedTeamwork ^= 1;
++	NextRow();
++	static int s_Hook;
++	if(DoButton_CheckBox(&s_Hook, "Прогнозування хука", g_Config.m_ClLocalBotAdvancedHook, &Row))
++		g_Config.m_ClLocalBotAdvancedHook ^= 1;
++}
++
  bool CMenus::RenderHslaScrollbars(CUIRect *pRect, unsigned int *pColor, bool Alpha, float DarkestLight)
  {
  	const unsigned PrevPackedColor = *pColor;
 diff --git a/src/game/client/gameclient.cpp b/src/game/client/gameclient.cpp
-index dc7e32d8d9885bdfb6728ceed5dcd6d2005629bb..934604931390d750be9dff08a38f46834d8ba0ba 100644
+index dc7e32d..968c3f1 100644
 --- a/src/game/client/gameclient.cpp
 +++ b/src/game/client/gameclient.cpp
 @@ -163,6 +163,7 @@ void CGameClient::OnConsoleInit()
@@ -895,8 +1919,133 @@ index dc7e32d8d9885bdfb6728ceed5dcd6d2005629bb..934604931390d750be9dff08a38f4683
  						  &m_Controls,
  						  &m_TouchControls,
  						  &m_Binds});
+@@ -524,17 +526,55 @@ void CGameClient::OnDummySwap()
+ 	m_IsDummySwapping = 1;
+ }
+ 
+-int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
++int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force, int Conn)
+ {
++	if(Conn >= IClient::CONN_DUMMY_2 && Conn <= IClient::CONN_DUMMY_3)
++	{
++		CNetObj_PlayerInput *pInput = reinterpret_cast<CNetObj_PlayerInput *>(pData);
++		if(g_Config.m_ClLocalBot)
++		{
++			if(m_LocalBot.Apply(pInput, Conn))
++			{
++				pInput->m_PlayerFlags = PLAYERFLAG_PLAYING;
++				return sizeof(*pInput);
++			}
++			return 0;
++		}
++	}
++
+ 	if(!Dummy)
+ 	{
+-		return m_Controls.SnapInput(pData);
++		const int Size = m_Controls.SnapInput(pData);
++		if(Size > 0 && g_Config.m_ClDummy == IClient::CONN_DUMMY)
++		{
++			CNetObj_PlayerInput BotInput;
++			mem_copy(&BotInput, pData, sizeof(BotInput));
++			if(m_LocalBot.Apply(&BotInput, Conn))
++			{
++				m_Controls.m_aInputData[IClient::CONN_DUMMY] = BotInput;
++				m_Controls.m_aLastData[IClient::CONN_DUMMY] = BotInput;
++				m_Controls.m_LastSendTime = time_get();
++				mem_copy(pData, &BotInput, sizeof(BotInput));
++			}
++		}
++		return Size;
+ 	}
+ 	if(m_aLocalIds[!g_Config.m_ClDummy] < 0)
+ 	{
+ 		return 0;
+ 	}
+ 
++	// With the main tee selected, this branch sends input for the other
++	// connection. Keep bot input tied to the dummy connection, not selection.
++	if(g_Config.m_ClDummy == IClient::CONN_MAIN && m_LocalBot.Apply(&m_DummyInput, Conn))
++	{
++		m_DummyInput.m_PlayerFlags = PLAYERFLAG_PLAYING;
++		m_Controls.m_aInputData[IClient::CONN_DUMMY] = m_DummyInput;
++		m_Controls.m_aLastData[IClient::CONN_DUMMY] = m_DummyInput;
++		mem_copy(pData, &m_DummyInput, sizeof(m_DummyInput));
++		return sizeof(m_DummyInput);
++	}
++
+ 	if(!g_Config.m_ClDummyHammer)
+ 	{
+ 		if(m_DummyFire != 0)
+@@ -1099,6 +1139,13 @@ void CGameClient::OnMessage(int MsgId, CUnpacker *pUnpacker, int Conn, bool Dumm
+ 		return;
+ 	}
+ 
++	if(Conn >= NUM_DUMMIES)
++	{
++		if(MsgId == NETMSGTYPE_SV_READYTOENTER)
++			Client()->EnterGame(Conn);
++		return;
++	}
++
+ 	if(MsgId == NETMSGTYPE_SV_CHANGEINFOCOOLDOWN)
+ 	{
+ 		CNetMsg_Sv_ChangeInfoCooldown *pMsg = (CNetMsg_Sv_ChangeInfoCooldown *)pRawMsg;
+@@ -3275,6 +3322,39 @@ void CGameClient::SendDummyInfo(bool Start)
+ 	}
+ }
+ 
++void CGameClient::SendDummyInfoFor(int Conn)
++{
++	if(m_pClient->IsSixup())
++	{
++		protocol7::CNetMsg_Cl_StartInfo Msg;
++		Msg.m_pName = Client()->DummyName();
++		Msg.m_pClan = Config()->m_ClDummyClan;
++		Msg.m_Country = Config()->m_ClDummyCountry;
++		for(int p = 0; p < protocol7::NUM_SKINPARTS; p++)
++		{
++			Msg.m_apSkinPartNames[p] = CSkins7::ms_apSkinVariables[1][p];
++			Msg.m_aUseCustomColors[p] = *CSkins7::ms_apUCCVariables[1][p];
++			Msg.m_aSkinPartColors[p] = *CSkins7::ms_apColorVariables[1][p];
++		}
++		CMsgPacker Packer(&Msg, false, true);
++		if(Msg.Pack(&Packer))
++			return;
++		Client()->SendMsg(Conn, &Packer, MSGFLAG_VITAL | MSGFLAG_FLUSH);
++		return;
++	}
++	CNetMsg_Cl_StartInfo Msg;
++	Msg.m_pName = Client()->DummyName();
++	Msg.m_pClan = g_Config.m_ClDummyClan;
++	Msg.m_Country = g_Config.m_ClDummyCountry;
++	Msg.m_pSkin = g_Config.m_ClDummySkin;
++	Msg.m_UseCustomColor = g_Config.m_ClDummyUseCustomColor;
++	Msg.m_ColorBody = g_Config.m_ClDummyColorBody;
++	Msg.m_ColorFeet = g_Config.m_ClDummyColorFeet;
++	CMsgPacker Packer(&Msg);
++	Msg.Pack(&Packer);
++	Client()->SendMsg(Conn, &Packer, MSGFLAG_VITAL);
++}
++
+ void CGameClient::SendKill() const
+ {
+ 	CNetMsg_Cl_Kill Msg;
+@@ -3287,6 +3367,12 @@ void CGameClient::SendKill() const
+ 	}
+ }
+ 
++void CGameClient::SendKill(int Conn) const
++{
++	CNetMsg_Cl_Kill Msg;
++	Client()->SendPackMsg(Conn, &Msg, MSGFLAG_VITAL);
++}
++
+ void CGameClient::SendReadyChange7() // NOLINT(readability-make-member-function-const)
+ {
+ 	if(!Client()->IsSixup())
 diff --git a/src/game/client/gameclient.h b/src/game/client/gameclient.h
-index 2c9bf04c69822a4838dfabb3c9ec92e1da263dbb..a0b12f0e9434a8b51ff04aa5496a0a4da5ff442d 100644
+index 2c9bf04..7c84a59 100644
 --- a/src/game/client/gameclient.h
 +++ b/src/game/client/gameclient.h
 @@ -36,6 +36,7 @@
@@ -915,3 +2064,426 @@ index 2c9bf04c69822a4838dfabb3c9ec92e1da263dbb..a0b12f0e9434a8b51ff04aa5496a0a4d
  	CEffects m_Effects;
  	CScoreboard m_Scoreboard;
  	CStatboard m_Statboard;
+@@ -412,11 +414,11 @@ public:
+ 	};
+ 
+ 	CSnapState m_Snap;
+-	int m_aLocalTuneZone[NUM_DUMMIES]; // current tunezone (0-255)
+-	bool m_aReceivedTuning[NUM_DUMMIES]; // was tuning message received after zone change
+-	int m_aExpectingTuningForZone[NUM_DUMMIES]; // tunezone changed, waiting for tuning for that zone
+-	int m_aExpectingTuningSince[NUM_DUMMIES]; // how many snaps received since tunezone changed
+-	CTuningParams m_aTuning[NUM_DUMMIES]; // current local player tuning, only what the player/dummy has
++	int m_aLocalTuneZone[NUM_CLIENT_CONNECTIONS]; // current tunezone (0-255)
++	bool m_aReceivedTuning[NUM_CLIENT_CONNECTIONS]; // was tuning message received after zone change
++	int m_aExpectingTuningForZone[NUM_CLIENT_CONNECTIONS]; // tunezone changed, waiting for tuning for that zone
++	int m_aExpectingTuningSince[NUM_CLIENT_CONNECTIONS]; // how many snaps received since tunezone changed
++	CTuningParams m_aTuning[NUM_CLIENT_CONNECTIONS]; // current tuning per local connection
+ 
+ 	std::bitset<RECORDER_MAX> m_ActiveRecordings;
+ 
+@@ -554,7 +556,7 @@ public:
+ 		};
+ 
+ 		// 0.7 Skin
+-		CSixup m_aSixup[NUM_DUMMIES];
++		CSixup m_aSixup[NUM_CLIENT_CONNECTIONS];
+ 	};
+ 
+ 	CClientData m_aClients[MAX_CLIENTS];
+@@ -618,7 +620,7 @@ public:
+ 	void OnStateChange(int NewState, int OldState) override;
+ 	template<typename T>
+ 	void ApplySkin7InfoFromGameMsg(const T *pMsg, int ClientId, int Conn);
+-	void ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId) override;
++	void ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId, int Conn) override;
+ 	int OnDemoRecSnap7(CSnapshot *pFrom, CSnapshotBuffer *pTo, int Conn) override;
+ 	void *TranslateGameMsg(int *pMsgId, CUnpacker *pUnpacker, int Conn);
+ 	int TranslateSnap(CSnapshotBuffer *pSnapDstSix, CSnapshot *pSnapSrcSeven, int Conn, bool Dummy) override;
+@@ -628,7 +630,7 @@ public:
+ 	void OnPredict() override;
+ 	void OnActivateEditor() override;
+ 	void OnDummySwap() override;
+-	int OnSnapInput(int *pData, bool Dummy, bool Force) override;
++	int OnSnapInput(int *pData, bool Dummy, bool Force, int Conn) override;
+ 	void OnShutdown() override;
+ 	void OnEnterGame() override;
+ 	void OnRconType(bool UsernameReq) override;
+@@ -675,7 +677,9 @@ public:
+ 	bool GotWantedSkin7(bool Dummy);
+ 	void SendInfo(bool Start);
+ 	void SendDummyInfo(bool Start) override;
++	void SendDummyInfoFor(int Conn);
+ 	void SendKill() const;
++	void SendKill(int Conn) const;
+ 	void SendReadyChange7(); // NOLINT(readability-make-member-function-const)
+ 
+ 	void ApplyPreInputs(int Tick, bool Direct, CGameWorld &GameWorld);
+diff --git a/src/game/client/sixup_translate_game.cpp b/src/game/client/sixup_translate_game.cpp
+index abb39da..4f7e59b 100644
+--- a/src/game/client/sixup_translate_game.cpp
++++ b/src/game/client/sixup_translate_game.cpp
+@@ -102,7 +102,7 @@ void CGameClient::ApplySkin7InfoFromGameMsg(const T *pMsg, int ClientId, int Con
+ 	m_Skins7.ValidateSkinParts(apSkinPartsPtr, SixupData.m_aUseCustomColors, SixupData.m_aSkinPartColors, m_pClient->m_TranslationContext.m_GameFlags);
+ }
+ 
+-void CGameClient::ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId)
++void CGameClient::ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientInfo *pObj, int ClientId, int Conn)
+ {
+ 	char aSkinPartNames[protocol7::NUM_SKINPARTS][protocol7::MAX_SKIN_ARRAY_SIZE];
+ 	protocol7::CNetMsg_Sv_SkinChange Msg;
+@@ -118,7 +118,7 @@ void CGameClient::ApplySkin7InfoFromSnapObj(const protocol7::CNetObj_De_ClientIn
+ 		Msg.m_aUseCustomColors[Part] = pObj->m_aUseCustomColors[Part];
+ 		Msg.m_aSkinPartColors[Part] = pObj->m_aSkinPartColors[Part];
+ 	}
+-	ApplySkin7InfoFromGameMsg(&Msg, ClientId, 0);
++	ApplySkin7InfoFromGameMsg(&Msg, ClientId, Conn);
+ }
+ 
+ void CGameClient::CClientData::UpdateSkin7HatSprite(int Dummy)
+diff --git a/src/game/client/sixup_translate_snapshot.cpp b/src/game/client/sixup_translate_snapshot.cpp
+index 4e4f162..ffddfaf 100644
+--- a/src/game/client/sixup_translate_snapshot.cpp
++++ b/src/game/client/sixup_translate_snapshot.cpp
+@@ -15,7 +15,7 @@ int CGameClient::TranslateSnap(CSnapshotBuffer *pSnapDstSix, CSnapshot *pSnapSrc
+ 	Builder.Init();
+ 
+ 	float LocalTime = Client()->LocalTime();
+-	int GameTick = Client()->GameTick(g_Config.m_ClDummy);
++	int GameTick = Client()->GameTick(Conn);
+ 	CTranslationContext &TranslationContext = Client()->m_TranslationContext;
+ 
+ 	std::fill(std::begin(TranslationContext.m_apPlayerInfosRace), std::end(TranslationContext.m_apPlayerInfosRace), nullptr);
+@@ -408,7 +408,7 @@ int CGameClient::TranslateSnap(CSnapshotBuffer *pSnapDstSix, CSnapshot *pSnapSrc
+ 				Client.m_Country = CountryCode::DEFAULT;
+ 			}
+ 
+-			ApplySkin7InfoFromSnapObj(pInfo, ClientId);
++			ApplySkin7InfoFromSnapObj(pInfo, ClientId, Conn);
+ 		}
+ 		else if(ItemType == protocol7::NETOBJTYPE_DE_GAMEINFO)
+ 		{
+diff --git a/src/game/advanced_bot_ai.cpp b/src/game/advanced_bot_ai.cpp
+new file mode 100644
+index 0000000..67ef6b2
+--- /dev/null
++++ b/src/game/advanced_bot_ai.cpp
+@@ -0,0 +1,275 @@
++#include "advanced_bot_ai.h"
++
++#include <game/collision.h>
++#include <game/mapitems.h>
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++
++namespace
++{
++constexpr int TICKS_PER_SECOND = 50;
++constexpr float HAMMER_RANGE = 55.0f;
++
++float HazardDistance(const CCollision *pCollision, vec2 Pos)
++{
++	float Best = 6.0f * 32.0f;
++	for(int y = -5; y <= 5; ++y)
++		for(int x = -5; x <= 5; ++x)
++		{
++			const vec2 Check = Pos + vec2(x * 32.0f, y * 32.0f);
++			if(CBotBrain::IsDanger(pCollision, Check))
++				Best = std::min(Best, distance(Pos, Check));
++		}
++	return Best;
++}
++}
++
++void CAdvancedBotAI::Reset()
++{
++	*this = CAdvancedBotAI();
++}
++
++CBotChoice CAdvancedBotAI::ChooseTarget(int Mode, const CBotCandidate *pCandidates, int Num, vec2 SelfPos, float FollowDistance) const
++{
++	const CBotCandidate *pOwner = nullptr;
++	for(int i = 0; i < Num; ++i)
++		if(pCandidates[i].m_Owner)
++			pOwner = &pCandidates[i];
++
++	auto Closest = [&](vec2 Center, float MaxDistance, auto Predicate) {
++		int Id = -1;
++		for(int i = 0; i < Num; ++i)
++		{
++			const float Dist = distance(Center, pCandidates[i].m_Pos);
++			if(Dist < MaxDistance && Predicate(pCandidates[i]))
++			{
++				Id = pCandidates[i].m_Id;
++				MaxDistance = Dist;
++			}
++		}
++		return Id;
++	};
++	const auto Frozen = [](const CBotCandidate &Candidate) { return Candidate.m_Frozen; };
++	const auto Enemy = [](const CBotCandidate &Candidate) { return Candidate.m_Attackable && !Candidate.m_Frozen && !Candidate.m_Friendly && !Candidate.m_Owner; };
++	auto Choice = [](int Id, EBotIntent Intent) { return CBotChoice{Id, Id < 0 ? EBotIntent::NONE : Intent}; };
++
++	CBotChoice ChoiceResult;
++	switch(Mode)
++	{
++	case BOTMODE_BLOCK:
++		return Choice(Closest(SelfPos, 900.0f, Enemy), EBotIntent::ATTACK);
++	case BOTMODE_HELPER:
++		return Choice(Closest(SelfPos, 900.0f, Frozen), EBotIntent::HELP);
++	case BOTMODE_BLOCK_HELP:
++	case BOTMODE_MIXED:
++		ChoiceResult = Choice(Closest(SelfPos, 600.0f, Frozen), EBotIntent::HELP);
++		return ChoiceResult.m_Id >= 0 ? ChoiceResult : Choice(Closest(SelfPos, 900.0f, Enemy), EBotIntent::ATTACK);
++	case BOTMODE_DUMMY_HELPER:
++		if(!pOwner)
++			return ChoiceResult;
++		return Choice(pOwner->m_Id, pOwner->m_Frozen ? EBotIntent::HELP : EBotIntent::FOLLOW);
++	case BOTMODE_BODYGUARD:
++		if(!pOwner)
++			return ChoiceResult;
++		if(pOwner->m_Frozen)
++			return Choice(pOwner->m_Id, EBotIntent::HELP);
++		ChoiceResult = Choice(Closest(pOwner->m_Pos, FollowDistance + 180.0f, Enemy), EBotIntent::ATTACK);
++		return ChoiceResult.m_Id >= 0 ? ChoiceResult : Choice(pOwner->m_Id, EBotIntent::FOLLOW);
++	case BOTMODE_PASSIVE:
++	default:
++		return ChoiceResult;
++	}
++}
++
++void CAdvancedBotAI::Step(int Tick, int Mode, const CBotView &View, const CBotCandidate *pCandidates, int NumCandidates,
++	const CCharacterCore *const *ppCores, bool Memory, bool Teamwork, const CBotParams &Params, CNetObj_PlayerInput *pInput,
++	int *pTargetId, EBotIntent *pIntent)
++{
++	if(Tick < m_LastTick)
++		Reset();
++	const CBotChoice Choice = ChooseTarget(Teamwork ? Mode : BOTMODE_BLOCK, pCandidates, NumCandidates,
++		View.m_pSelf->m_Pos, Params.m_FollowDistance);
++
++	// Keep the current objective unless a rescuer target becomes frozen or disappears.
++	int Target = Choice.m_Id;
++	EBotIntent Intent = Choice.m_Intent;
++	for(int i = 0; Memory && i < NumCandidates; ++i)
++		if(pCandidates[i].m_Id == m_TargetId && !pCandidates[i].m_Frozen && pCandidates[i].m_Attackable &&
++			Choice.m_Id >= 0 && Choice.m_Intent == EBotIntent::ATTACK)
++		{
++			Target = m_TargetId;
++			Intent = EBotIntent::ATTACK;
++			break;
++		}
++	if(!Memory || Target != m_TargetId)
++	{
++		m_TargetId = Target;
++	}
++	if(pTargetId)
++		*pTargetId = Target;
++	if(pIntent)
++		*pIntent = Intent;
++
++	CBotView Objective = View;
++	Objective.m_Intent = Intent;
++	Objective.m_TargetId = Target;
++	Objective.m_pTarget = Target >= 0 && Target < MAX_CLIENTS ? ppCores[Target] : nullptr;
++	if(Tick != m_LastTick)
++	{
++		m_LastTick = Tick;
++		if(Memory && distance(View.m_pSelf->m_Pos, m_LastPosition) < 2.0f)
++			++m_StuckTicks;
++		else
++			m_StuckTicks = 0;
++		m_LastPosition = View.m_pSelf->m_Pos;
++		if(m_PendingTick >= 0 && Tick >= m_PendingTick)
++		{
++			m_Action = m_PendingAction;
++			m_PendingTick = -1;
++		}
++		if(m_PendingTick < 0 && Tick >= m_NextThink)
++		{
++			CBotParams BoundedParams = Params;
++			BoundedParams.m_Depth = std::clamp(BoundedParams.m_Depth, 5, 50);
++			BoundedParams.m_Population = std::clamp(BoundedParams.m_Population, 24, 72);
++			m_PendingAction = Plan(Objective, BoundedParams, BoundedParams.m_Depth);
++			m_NextThink = Tick + std::max(1, Params.m_Replan);
++			const int DelayTicks = std::max(0, Params.m_ReactionMs) * TICKS_PER_SECOND / 1000;
++			if(DelayTicks == 0)
++				m_Action = m_PendingAction;
++			else
++				m_PendingTick = Tick + DelayTicks;
++		}
++	}
++
++	pInput->m_Direction = m_Action.m_Direction;
++	pInput->m_Jump = m_Action.m_Jump;
++	pInput->m_Hook = m_Action.m_Hook;
++	pInput->m_TargetX = static_cast<int>(m_Action.m_Aim.x);
++	pInput->m_TargetY = static_cast<int>(m_Action.m_Aim.y);
++	pInput->m_WantedWeapon = WEAPON_HAMMER + 1;
++	if(pInput->m_Fire & 1)
++		++pInput->m_Fire;
++	if(Params.m_Hammer && (Intent == EBotIntent::ATTACK || Intent == EBotIntent::HELP) &&
++		Target >= 0 && Objective.m_pTarget && distance(View.m_pSelf->m_Pos, Objective.m_pTarget->m_Pos) < HAMMER_RANGE &&
++		Tick - m_LastHammerTick > TICKS_PER_SECOND / 3)
++	{
++		const vec2 Aim = Objective.m_pTarget->m_Pos - View.m_pSelf->m_Pos;
++		pInput->m_TargetX = static_cast<int>(Aim.x);
++		pInput->m_TargetY = static_cast<int>(Aim.y);
++		pInput->m_Fire++;
++		m_LastHammerTick = Tick;
++	}
++	pInput->m_Fire &= INPUT_STATE_MASK;
++	if(!pInput->m_TargetX && !pInput->m_TargetY)
++		pInput->m_TargetX = 1;
++}
++
++CAdvancedBotAI::CAction CAdvancedBotAI::Plan(const CBotView &View, const CBotParams &Params, int Depth) const
++{
++	const vec2 TargetAim = View.m_pTarget ? View.m_pTarget->m_Pos - View.m_pSelf->m_Pos : vec2(1.0f, 0.0f);
++	const std::array<vec2, 9> aAimDirections = {
++		normalize(TargetAim), normalize(vec2(0.0f, -1.0f)), normalize(vec2(1.0f, -1.0f)),
++		normalize(vec2(-1.0f, -1.0f)), normalize(vec2(1.0f, 0.0f)), normalize(vec2(-1.0f, 0.0f)),
++		normalize(vec2(1.0f, 1.0f)), normalize(vec2(-1.0f, 1.0f)), normalize(vec2(0.0f, 1.0f))};
++	CAction Best;
++	float BestScore = -1.0e9f;
++	int Simulations = 0;
++	const int MaxSimulations = std::max(24, std::min(72, Params.m_Population));
++	for(int Aim = 0; Aim < (Params.m_Hook ? static_cast<int>(aAimDirections.size()) : 1); ++Aim)
++		for(int Direction = -1; Direction <= 1; ++Direction)
++			for(int Jump = 0; Jump <= 1; ++Jump)
++				for(int Hook = 0; Hook <= (Params.m_Hook ? 1 : 0); ++Hook)
++				{
++					if(Simulations++ >= MaxSimulations)
++						return Best;
++					CAction Action;
++					Action.m_Direction = Direction;
++					Action.m_Jump = Jump;
++					Action.m_Hook = Hook != 0;
++					Action.m_Aim = aAimDirections[Aim] * 200.0f;
++					const float Score = Simulate(View, Params, Action, Depth);
++					if(Score > BestScore)
++					{
++						BestScore = Score;
++						Best = Action;
++					}
++				}
++	return Best;
++}
++
++float CAdvancedBotAI::Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth) const
++{
++	CWorldCore World;
++	std::fill(std::begin(World.m_apCharacters), std::end(World.m_apCharacters), nullptr);
++	CCharacterCore Me = *View.m_pSelf;
++	Me.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
++	World.m_apCharacters[View.m_SelfId] = &Me;
++	CCharacterCore Target;
++	const bool HasTarget = View.m_pTarget != nullptr && View.m_TargetId >= 0 && View.m_TargetId < MAX_CLIENTS;
++	if(HasTarget)
++	{
++		Target = *View.m_pTarget;
++		Target.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
++		World.m_apCharacters[View.m_TargetId] = &Target;
++	}
++
++	const vec2 Start = Me.m_Pos;
++	for(int Tick = 0; Tick < Depth; ++Tick)
++	{
++		Me.m_Input.m_Direction = Action.m_Direction;
++		Me.m_Input.m_Jump = Action.m_Jump;
++		Me.m_Input.m_Hook = Action.m_Hook;
++		Me.m_Input.m_TargetX = static_cast<int>(Action.m_Aim.x);
++		Me.m_Input.m_TargetY = static_cast<int>(Action.m_Aim.y);
++		Me.Tick(true, false);
++		if(HasTarget)
++			Target.Tick(false, false);
++		Me.TickDeferred();
++		if(HasTarget)
++			Target.TickDeferred();
++		Me.Move();
++		Me.Quantize();
++		if(HasTarget)
++		{
++			Target.Move();
++			Target.Quantize();
++		}
++		if(CBotBrain::IsDanger(View.m_pCollision, Me.m_Pos))
++			return -100000.0f + Tick;
++	}
++
++	float Score = HazardDistance(View.m_pCollision, Me.m_Pos) * 4.0f;
++	if(m_StuckTicks > 10)
++		Score += distance(Start, Me.m_Pos) * 2.0f;
++	if(HasTarget)
++	{
++		const float Dist = distance(Me.m_Pos, Target.m_Pos);
++		const bool Hooked = Me.HookedPlayer() == View.m_TargetId;
++		switch(View.m_Intent)
++		{
++		case EBotIntent::ATTACK:
++			Score -= Dist;
++			Score -= HazardDistance(View.m_pCollision, Target.m_Pos) * Params.m_Aggression;
++			break;
++		case EBotIntent::HELP:
++			Score -= Dist;
++			Score += HazardDistance(View.m_pCollision, Target.m_Pos) * 2.0f;
++			if(!CBotBrain::IsDanger(View.m_pCollision, Target.m_Pos))
++				Score += 1000.0f;
++			break;
++		case EBotIntent::FOLLOW:
++			Score -= std::abs(Dist - Params.m_FollowDistance) * 2.0f;
++			break;
++		case EBotIntent::NONE:
++			break;
++		}
++		if(Hooked)
++			Score += 250.0f;
++	}
++	else
++		Score += distance(Start, Me.m_Pos);
++	return Score;
++}
+diff --git a/src/game/advanced_bot_ai.h b/src/game/advanced_bot_ai.h
+new file mode 100644
+index 0000000..9f6e4b8
+--- /dev/null
++++ b/src/game/advanced_bot_ai.h
+@@ -0,0 +1,38 @@
++#ifndef GAME_ADVANCED_BOT_AI_H
++#define GAME_ADVANCED_BOT_AI_H
++
++#include <game/bot_brain.h>
++
++class CAdvancedBotAI
++{
++public:
++	void Reset();
++	void Step(int Tick, int Mode, const CBotView &View, const CBotCandidate *pCandidates, int NumCandidates,
++		const CCharacterCore *const *ppCores, bool Memory, bool Teamwork, const CBotParams &Params, CNetObj_PlayerInput *pInput,
++		int *pTargetId, EBotIntent *pIntent);
++
++private:
++	struct CAction
++	{
++		int m_Direction = 0;
++		int m_Jump = 0;
++		bool m_Hook = false;
++		vec2 m_Aim = vec2(1.0f, 0.0f);
++	};
++
++	CAction m_Action;
++	CAction m_PendingAction;
++	int m_LastTick = -1;
++	int m_NextThink = 0;
++	int m_PendingTick = -1;
++	int m_TargetId = -1;
++	int m_StuckTicks = 0;
++	vec2 m_LastPosition;
++	int m_LastHammerTick = -100;
++
++	CBotChoice ChooseTarget(int Mode, const CBotCandidate *pCandidates, int Num, vec2 SelfPos, float FollowDistance) const;
++	CAction Plan(const CBotView &View, const CBotParams &Params, int Depth) const;
++	float Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth) const;
++};
++
++#endif
