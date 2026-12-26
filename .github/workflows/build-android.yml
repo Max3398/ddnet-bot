@@ -43,9 +43,18 @@ jobs:
       env:
         TW_KEY_NAME: /home/runner/bot.jks
         TW_KEY_ALIAS: bot-key
+        ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        ANDROID_KEY_PW: ${{ secrets.ANDROID_KEY_PW }}
       run: |
-        export TW_KEY_PW="$(openssl rand -base64 32)"
-        keytool -genkey -v -keystore "$TW_KEY_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias "$TW_KEY_ALIAS" -storepass "$TW_KEY_PW" -dname "CN=DDNet bot test"
+        if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PW" ]; then
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$TW_KEY_NAME"
+          export TW_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          export TW_KEY_PW="$ANDROID_KEY_PW"
+        else
+          export TW_KEY_PW="$(openssl rand -base64 32)"
+          keytool -genkey -v -keystore "$TW_KEY_NAME" -keyalg RSA -keysize 2048 -validity 10000 -alias "$TW_KEY_ALIAS" -storepass "$TW_KEY_PW" -dname "CN=DDNet bot test"
+        fi
         export ANDROID_HOME=/home/runner/Android/Sdk
         unset ANDROID_SDK_ROOT
         export PATH=/home/runner/cmake/bin:$PATH

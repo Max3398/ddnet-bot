@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 2e49609..d882490 100644
+index 2e49609..20df914 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -2443,7 +2443,11 @@ set_src(ENGINE_GFX GLOB src/engine/gfx
@@ -14,17 +14,17 @@ index 2e49609..d882490 100644
    collision.cpp
    collision.h
    gamecore.cpp
-@@ -2699,6 +2703,8 @@ if(CLIENT)
+@@ -2697,6 +2701,8 @@ if(CLIENT)
+     components/items.h
+     components/key_binder.cpp
      components/key_binder.h
-     components/local_server.cpp
-     components/local_server.h
 +    components/local_bot.cpp
 +    components/local_bot.h
+     components/local_server.cpp
+     components/local_server.h
      components/mapimages.cpp
-     components/mapimages.h
-     components/maplayers.cpp
 diff --git a/src/engine/client.h b/src/engine/client.h
-index a27ae92..e221de1 100644
+index a27ae92..4010cdf 100644
 --- a/src/engine/client.h
 +++ b/src/engine/client.h
 @@ -90,14 +90,14 @@ protected:
@@ -77,7 +77,7 @@ index a27ae92..e221de1 100644
  
  	virtual void SnapSetStaticsize(int ItemType, int Size) = 0;
  	virtual void SnapSetStaticsize7(int ItemType, int Size) = 0;
-@@ -418,7 +424,7 @@ public:
+@@ -418,9 +424,10 @@ public:
  	virtual void OnActivateEditor() = 0;
  	virtual void OnWindowResize() = 0;
  
@@ -85,8 +85,11 @@ index a27ae92..e221de1 100644
 +	virtual int OnSnapInput(int *pData, bool Dummy, bool Force, int Conn) = 0;
  	virtual void OnDummySwap() = 0;
  	virtual void SendDummyInfo(bool Start) = 0;
++	virtual void SendDummyInfoFor(int Conn) = 0;
  
-@@ -443,7 +449,7 @@ public:
+ 	virtual const char *GetItemName(int Type) const = 0;
+ 	virtual const char *Version() const = 0;
+@@ -443,7 +450,7 @@ public:
  
  	virtual int ClientVersion7() const = 0;
  
@@ -96,9 +99,20 @@ index a27ae92..e221de1 100644
  	virtual int TranslateSnap(CSnapshotBuffer *pSnapDstSix, CSnapshot *pSnapSrcSeven, int Conn, bool Dummy) = 0;
  	virtual void ProcessDemoSnapshot(CSnapshot *pSnap) = 0;
 diff --git a/src/engine/client/client.cpp b/src/engine/client/client.cpp
-index 2c495a8..a818fcf 100644
+index 2c495a8..3767fd7 100644
 --- a/src/engine/client/client.cpp
 +++ b/src/engine/client/client.cpp
+@@ -111,8 +111,8 @@ CSnapshotDelta *CClient::SnapshotDelta()
+ 
+ CClient::CClient() :
+ 	m_DemoPlayer(&m_SnapshotDelta, &m_SnapshotDeltaSixup, true, [&]() { UpdateDemoIntraTimers(); }),
+-	m_aInputtimeMarginGraphs{{128, 2, true}, {128, 2, true}},
+-	m_aGametimeMarginGraphs{{128, 2, true}, {128, 2, true}},
++	m_aInputtimeMarginGraphs{{128, 2, true}, {128, 2, true}, {128, 2, true}, {128, 2, true}},
++	m_aGametimeMarginGraphs{{128, 2, true}, {128, 2, true}, {128, 2, true}, {128, 2, true}},
+ 	m_FpsGraph(4096, 0, true)
+ {
+ 	m_StateStartTime = time_get();
 @@ -354,26 +354,33 @@ void CClient::SendInput()
  	if(m_aPredTick[g_Config.m_ClDummy] <= 0)
  		return;
@@ -760,9 +774,18 @@ index 45a475f..dc4c577 100644
  
  #endif
 diff --git a/src/engine/shared/config_variables.h b/src/engine/shared/config_variables.h
-index a714bf6..3a581d5 100644
+index a714bf6..c76df22 100644
 --- a/src/engine/shared/config_variables.h
 +++ b/src/engine/shared/config_variables.h
+@@ -227,7 +227,7 @@ MACRO_CONFIG_STR(ClDummy7SkinEyes, dummy7_skin_eyes, protocol7::MAX_SKIN_ARRAY_S
+ // MACRO_CONFIG_STR(ClCensorUrl, cl_censor_url, 100, "https://info.ddnet.org/censor.json", CFGFLAG_CLIENT | CFGFLAG_SAVE, "URL used to download words to censor (must start with https://)")
+ 
+ MACRO_CONFIG_INT(UiPage, ui_page, 6, 6, 13, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface page")
+-MACRO_CONFIG_INT(UiSettingsPage, ui_settings_page, 0, 0, 10, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface settings page")
++MACRO_CONFIG_INT(UiSettingsPage, ui_settings_page, 0, 0, 12, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Interface settings page")
+ MACRO_CONFIG_INT(UiToolboxPage, ui_toolbox_page, 0, 0, 2, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Toolbox page")
+ MACRO_CONFIG_STR(UiServerAddress, ui_server_address, 1024, "localhost:8303", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Interface server address")
+ MACRO_CONFIG_INT(UiMousesens, ui_mousesens, 200, 1, 100000, CFGFLAG_SAVE | CFGFLAG_CLIENT, "Mouse sensitivity for menus/editor")
 @@ -264,6 +264,29 @@ MACRO_CONFIG_INT(ClDummyControl, cl_dummy_control, 0, 0, 1, CFGFLAG_CLIENT | CFG
  MACRO_CONFIG_INT(ClDummyJump, cl_dummy_jump, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is jumping (requires cl_dummy_control 1)")
  MACRO_CONFIG_INT(ClDummyFire, cl_dummy_fire, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_INSENSITIVE, "Whether dummy is firing (requires cl_dummy_control 1)")
@@ -808,21 +831,38 @@ index 4feb487..be9754b 100644
  	int m_GameStateFlags7;
 diff --git a/src/game/bot_brain.cpp b/src/game/bot_brain.cpp
 new file mode 100644
-index 0000000..86960f7
+index 0000000..c49cbfd
 --- /dev/null
 +++ b/src/game/bot_brain.cpp
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,347 @@
 +#include "bot_brain.h"
++
++#include <base/time.h>
 +
 +#include <game/collision.h>
 +#include <game/mapitems.h>
 +
 +#include <algorithm>
 +#include <cmath>
-+#include <cstdlib>
++#include <cstdint>
 +
 +static constexpr float HAMMER_RANGE = 55.0f;
 +static constexpr int TICKS_PER_SECOND = 50;
++
++CBotBrain::CBotBrain() :
++	m_RngState(static_cast<uint32_t>(time_get()) ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this)))
++{
++	if(m_RngState == 0)
++		m_RngState = 0x9e3779b9U;
++}
++
++uint32_t CBotBrain::NextRandom()
++{
++	m_RngState ^= m_RngState << 13;
++	m_RngState ^= m_RngState >> 17;
++	m_RngState ^= m_RngState << 5;
++	return m_RngState;
++}
 +
 +bool CBotBrain::IsDanger(const CCollision *pCollision, vec2 Pos)
 +{
@@ -929,22 +969,37 @@ index 0000000..86960f7
 +	if(Tick != m_LastTick)
 +	{
 +		m_LastTick = Tick;
-+		if(m_PendingTick >= 0 && Tick >= m_PendingTick)
++		int PendingWrite = 0;
++		for(int i = 0; i < m_NumPendingActions; ++i)
 +		{
-+			m_Current = m_Pending;
-+			m_PendingTick = -1;
++			if(m_aPendingActions[i].m_ApplyTick <= Tick)
++				m_Current = m_aPendingActions[i].m_Action;
++			else
++				m_aPendingActions[PendingWrite++] = m_aPendingActions[i];
 +		}
-+		// Human-like reaction: a decision takes effect only after a random delay.
-+		if(m_PendingTick < 0 && Tick >= m_NextThink)
++		m_NumPendingActions = PendingWrite;
++
++		if(Tick >= m_NextThink)
 +		{
-+			const int DelayMs = Params.m_ReactionMs > 0 ? Params.m_ReactionMs + std::rand() % 80 : 0;
++			const int DelayMs = Params.m_ReactionMs > 0 ? std::clamp(Params.m_ReactionMs, 0, 500) + NextRandom() % 80 : 0;
 +			const int DelayTicks = DelayMs * TICKS_PER_SECOND / 1000;
-+			m_Pending = Think(View, Params, DelayTicks);
++			const CAction NewAction = Think(View, Params, DelayTicks);
 +			m_NextThink = Tick + std::max(1, Params.m_Replan);
 +			if(DelayTicks == 0)
-+				m_Current = m_Pending;
++			{
++				m_Current = NewAction;
++				m_NumPendingActions = 0;
++			}
 +			else
-+				m_PendingTick = Tick + DelayTicks;
++			{
++				if(m_NumPendingActions == MAX_PENDING_ACTIONS)
++				{
++					for(int i = 1; i < m_NumPendingActions; ++i)
++						m_aPendingActions[i - 1] = m_aPendingActions[i];
++					--m_NumPendingActions;
++				}
++				m_aPendingActions[m_NumPendingActions++] = {Tick + DelayTicks, NewAction};
++			}
 +		}
 +	}
 +
@@ -973,10 +1028,12 @@ index 0000000..86960f7
 +		pInput->m_TargetX = 1;
 +}
 +
-+CBotBrain::CAction CBotBrain::Think(const CBotView &View, const CBotParams &Params, int DelayTicks) const
++CBotBrain::CAction CBotBrain::Think(const CBotView &View, const CBotParams &Params, int DelayTicks)
 +{
-+	// Aim candidates: three ceiling hooks and the opponent.
-+	vec2 aAims[4] = {vec2(0.0f, -200.0f), vec2(-150.0f, -200.0f), vec2(150.0f, -200.0f), vec2(0.0f, -200.0f)};
++	// Deterministic aims plus recovery directions used by randomized plans.
++	vec2 aAims[8] = {
++		vec2(0.0f, -200.0f), vec2(-150.0f, -200.0f), vec2(150.0f, -200.0f), vec2(0.0f, -200.0f),
++		vec2(-200.0f, 0.0f), vec2(200.0f, 0.0f), vec2(-150.0f, 150.0f), vec2(150.0f, 150.0f)};
 +	if(View.m_pTarget)
 +		aAims[3] = View.m_pTarget->m_Pos - View.m_pSelf->m_Pos;
 +
@@ -993,7 +1050,13 @@ index 0000000..86960f7
 +		return Action;
 +	};
 +	const auto Random = [&]() {
-+		return Make(std::rand() % 3 - 1, std::rand() % 2, std::rand() % (Hooks + 1) - 1);
++		CAction Action = Make(static_cast<int>(NextRandom() % 3) - 1, NextRandom() % 2, -1);
++		if(Params.m_Hook && NextRandom() % 2)
++		{
++			Action.m_Hook = true;
++			Action.m_Aim = aAims[4 + NextRandom() % 4];
++		}
++		return Action;
 +	};
 +
 +	CAction Best;
@@ -1024,10 +1087,14 @@ index 0000000..86960f7
 +float CBotBrain::Simulate(const CBotView &View, const CBotParams &Params, const CAction &First, const CAction &Second, int DelayTicks) const
 +{
 +	const int Depth = Params.m_Depth;
++	const bool StartedInDanger = IsDanger(View.m_pCollision, View.m_pSelf->m_Pos);
++	bool EscapedDanger = false;
++	int EscapeTick = -1;
 +	CWorldCore World;
 +	std::fill(std::begin(World.m_apCharacters), std::end(World.m_apCharacters), nullptr);
 +
 +	CCharacterCore Me = *View.m_pSelf;
++	Me.m_Tuning = View.m_pSelf->m_Tuning;
 +	Me.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
 +	World.m_apCharacters[View.m_SelfId] = &Me;
 +
@@ -1036,6 +1103,7 @@ index 0000000..86960f7
 +	if(HasEnemy)
 +	{
 +		Enemy = *View.m_pTarget;
++		Enemy.m_Tuning = View.m_pTarget->m_Tuning;
 +		Enemy.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
 +		World.m_apCharacters[View.m_TargetId] = &Enemy;
 +	}
@@ -1049,6 +1117,8 @@ index 0000000..86960f7
 +		Me.m_Input.m_Hook = Now.m_Hook;
 +		Me.m_Input.m_TargetX = (int)Now.m_Aim.x;
 +		Me.m_Input.m_TargetY = (int)Now.m_Aim.y;
++		if(Me.m_Input.m_TargetX == 0 && Me.m_Input.m_TargetY == 0)
++			Me.m_Input.m_TargetX = 1;
 +
 +		Me.Tick(true, false);
 +		if(HasEnemy)
@@ -1064,13 +1134,24 @@ index 0000000..86960f7
 +			Enemy.Quantize();
 +		}
 +
-+		if(IsDanger(View.m_pCollision, Me.m_Pos))
-+			return -100000.0f * Params.m_Safety + Tick; // die as late as possible
-+		if(View.m_Intent == EBotIntent::ATTACK && HasEnemy && IsDanger(View.m_pCollision, Enemy.m_Pos))
++		const bool InDanger = IsDanger(View.m_pCollision, Me.m_Pos);
++		if(InDanger && (!StartedInDanger || EscapedDanger))
++			return -100000.0f * Params.m_Safety + Tick;
++		if(StartedInDanger && !InDanger && !EscapedDanger)
++		{
++			EscapedDanger = true;
++			EscapeTick = Tick;
++		}
++		if(Params.m_Aggression > 0.0f && View.m_Intent == EBotIntent::ATTACK && HasEnemy && IsDanger(View.m_pCollision, Enemy.m_Pos))
 +			return 50000.0f * Params.m_Aggression - Tick; // freeze the opponent as early as possible
 +	}
 +
 +	float Score = DangerDistance(View.m_pCollision, Me.m_Pos) * 3.0f * Params.m_Safety;
++	if(StartedInDanger)
++	{
++		Score += distance(View.m_pSelf->m_Pos, Me.m_Pos) * 10.0f * Params.m_Safety;
++		Score += EscapedDanger ? 100000.0f * Params.m_Safety - EscapeTick : -100000.0f * Params.m_Safety;
++	}
 +	if(!HasEnemy)
 +		return Score;
 +
@@ -1103,10 +1184,10 @@ index 0000000..86960f7
 +}
 diff --git a/src/game/bot_brain.h b/src/game/bot_brain.h
 new file mode 100644
-index 0000000..b24e4c3
+index 0000000..0488663
 --- /dev/null
 +++ b/src/game/bot_brain.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,115 @@
 +#ifndef GAME_BOT_BRAIN_H
 +#define GAME_BOT_BRAIN_H
 +
@@ -1115,6 +1196,9 @@ index 0000000..b24e4c3
 +#include <generated/protocol.h>
 +
 +#include <game/gamecore.h>
++
++#include <array>
++#include <cstdint>
 +
 +// Practice bot logic, shared by the client (own tee) and the server (bot tees).
 +enum
@@ -1183,6 +1267,7 @@ index 0000000..b24e4c3
 +class CBotBrain
 +{
 +public:
++	CBotBrain();
 +	void Reset();
 +	// Fills movement, aim, hook and hammer of pInput. pInput->m_Fire is a press counter.
 +	void Step(int Tick, const CBotView &View, const CBotParams &Params, CNetObj_PlayerInput *pInput);
@@ -1197,24 +1282,33 @@ index 0000000..b24e4c3
 +		vec2 m_Aim = vec2(0.0f, -100.0f);
 +	};
 +
++	struct CPendingAction
++	{
++		int m_ApplyTick = -1;
++		CAction m_Action;
++	};
++
++	static constexpr int MAX_PENDING_ACTIONS = 32;
 +	CAction m_Current;
-+	CAction m_Pending;
-+	int m_PendingTick = -1;
++	std::array<CPendingAction, MAX_PENDING_ACTIONS> m_aPendingActions;
++	int m_NumPendingActions = 0;
 +	int m_NextThink = 0;
 +	int m_LastTick = -1;
 +	int m_LastHammerTick = -100;
++	uint32_t m_RngState = 1;
 +
-+	CAction Think(const CBotView &View, const CBotParams &Params, int DelayTicks) const;
++	uint32_t NextRandom();
++	CAction Think(const CBotView &View, const CBotParams &Params, int DelayTicks);
 +	float Simulate(const CBotView &View, const CBotParams &Params, const CAction &First, const CAction &Second, int DelayTicks) const;
 +};
 +
 +#endif
 diff --git a/src/game/client/components/local_bot.cpp b/src/game/client/components/local_bot.cpp
 new file mode 100644
-index 0000000..1b870db
+index 0000000..0478b5b
 --- /dev/null
 +++ b/src/game/client/components/local_bot.cpp
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,426 @@
 +#include "local_bot.h"
 +
 +#include <base/math.h>
@@ -1457,13 +1551,15 @@ index 0000000..1b870db
 +
 +bool CLocalBot::OnInput(const IInput::CEvent &Event)
 +{
-+	if(Client()->State() != IClient::STATE_ONLINE)
++	if(Client()->State() != IClient::STATE_ONLINE || GameClient()->m_Menus.IsActive())
 +		return false;
 +
 +	const bool Press = (Event.m_Flags & IInput::FLAG_PRESS) != 0;
 +	if(Press && Event.m_Key == KEY_RSHIFT)
 +	{
 +		m_MenuOpen = !m_MenuOpen;
++		if(m_MenuOpen)
++			GameClient()->m_Controls.ResetInput(g_Config.m_ClDummy);
 +		m_Click = false;
 +		m_Blocked = false;
 +		return true;
@@ -1485,6 +1581,7 @@ index 0000000..1b870db
 +{
 +	if(!m_MenuOpen)
 +		return false;
++	Ui()->ConvertMouseMove(&x, &y, CursorType);
 +	m_Mouse.x = std::clamp(m_Mouse.x + x, 0.0f, 600.0f * Graphics()->ScreenAspect());
 +	m_Mouse.y = std::clamp(m_Mouse.y + y, 0.0f, 600.0f);
 +	return true;
@@ -1502,18 +1599,22 @@ index 0000000..1b870db
 +
 +void CLocalBot::OnRender()
 +{
++	if(GameClient()->m_Menus.IsActive())
++		return;
 +	RenderDebugOverlay();
 +	if(!m_MenuOpen)
 +		return;
 +
 +	Ui()->MapScreen();
-+	const float x = 300.0f * Graphics()->ScreenAspect() - 180.0f;
++	const float WindowWidth = std::min(480.0f, std::max(200.0f, 600.0f * Graphics()->ScreenAspect() - 20.0f));
++	const float x = (600.0f * Graphics()->ScreenAspect() - WindowWidth) / 2.0f;
 +	const float y = 130.0f;
-+	CUIRect Window = {x, y, 360.0f, 460.0f};
++	const float ContentWidth = WindowWidth - 40.0f;
++	CUIRect Window = {x, y, WindowWidth, 390.0f};
 +	Window.Draw(ColorRGBA(0.05f, 0.05f, 0.08f, 0.92f), IGraphics::CORNER_ALL, 10.0f);
 +	TextRender()->Text(x + 20.0f, y + 15.0f, 22.0f, "Тренировочный бот");
 +
-+	if(Button(x + 20.0f, y + 55.0f, 320.0f, g_Config.m_ClLocalBot ? "Бот: включён" : "Бот: выключен", g_Config.m_ClLocalBot && Allowed()))
++	if(Button(x + 20.0f, y + 55.0f, ContentWidth, g_Config.m_ClLocalBot ? "Бот: включён" : "Бот: выключен", g_Config.m_ClLocalBot && Allowed()))
 +	{
 +		if(Allowed())
 +			g_Config.m_ClLocalBot ^= 1;
@@ -1523,25 +1624,31 @@ index 0000000..1b870db
 +			m_Blocked = true;
 +		}
 +	}
-+	if(Button(x + 20.0f, y + 95.0f, 320.0f, "Атаковать", g_Config.m_ClLocalBotAttack))
++	if(Button(x + 20.0f, y + 95.0f, ContentWidth, "Атаковать", g_Config.m_ClLocalBotAttack))
 +		g_Config.m_ClLocalBotAttack ^= 1;
-+	if(Button(x + 20.0f, y + 135.0f, 320.0f, "Хук", g_Config.m_ClLocalBotHook))
++	if(Button(x + 20.0f, y + 135.0f, ContentWidth, "Хук", g_Config.m_ClLocalBotHook))
 +		g_Config.m_ClLocalBotHook ^= 1;
-+	if(Button(x + 20.0f, y + 175.0f, 320.0f, "Молот", g_Config.m_ClLocalBotHammer))
++	if(Button(x + 20.0f, y + 175.0f, ContentWidth, "Молот", g_Config.m_ClLocalBotHammer))
 +		g_Config.m_ClLocalBotHammer ^= 1;
 +
 +	char aBuf[64];
 +	str_format(aBuf, sizeof(aBuf), "Реакция: %d мс", g_Config.m_ClLocalBotReaction);
 +	TextRender()->Text(x + 20.0f, y + 224.0f, 16.0f, aBuf);
-+	if(Button(x + 240.0f, y + 217.0f, 45.0f, "-", false))
++	if(Button(x + WindowWidth - 120.0f, y + 217.0f, 45.0f, "-", false))
 +		g_Config.m_ClLocalBotReaction = std::max(0, g_Config.m_ClLocalBotReaction - 25);
-+	if(Button(x + 295.0f, y + 217.0f, 45.0f, "+", false))
++	if(Button(x + WindowWidth - 65.0f, y + 217.0f, 45.0f, "+", false))
 +		g_Config.m_ClLocalBotReaction = std::min(500, g_Config.m_ClLocalBotReaction + 25);
 +
++	if(m_Blocked)
++	{
++		TextRender()->TextColor(ColorRGBA(1.0f, 0.35f, 0.35f, 1.0f));
++		TextRender()->Text(x + 20.0f, y + 260.0f, 14.0f, "Підключи dummy, щоб увімкнути бота", ContentWidth);
++		TextRender()->TextColor(ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f));
++	}
 +	str_format(aBuf, sizeof(aBuf), "Режим: %s", BotModeName(g_Config.m_ClLocalBotMode));
-+	if(Button(x + 20.0f, y + 365.0f, 320.0f, aBuf, false))
++	if(Button(x + 20.0f, y + 295.0f, ContentWidth, aBuf, false))
 +		g_Config.m_ClLocalBotMode = (g_Config.m_ClLocalBotMode + 1) % NUM_BOTMODES;
-+	if(Button(x + 20.0f, y + 410.0f, 320.0f, "Закрыть (правый Shift / Esc)", false))
++	if(Button(x + 20.0f, y + 340.0f, ContentWidth, "Закрыть (правый Shift / Esc)", false))
 +		m_MenuOpen = false;
 +
 +	RenderTools()->RenderCursor(m_Mouse, 24.0f);
@@ -1550,16 +1657,23 @@ index 0000000..1b870db
 +
 +void CLocalBot::RenderDebugOverlay()
 +{
-+	if(!g_Config.m_ClLocalBotDebug || !g_Config.m_ClLocalBot)
++	if(GameClient()->m_Menus.IsActive() || !g_Config.m_ClLocalBotDebug || !g_Config.m_ClLocalBot)
 +		return;
 +
 +	Ui()->MapScreen();
++	int ActiveBots = 0;
++	for(int Conn = IClient::CONN_DUMMY; Conn <= IClient::CONN_DUMMY_3; ++Conn)
++		ActiveBots += m_aAgents[Conn].m_DebugActive;
++	if(ActiveBots == 0)
++		return;
++	const float PanelWidth = std::min(480.0f, std::max(100.0f, 600.0f * Graphics()->ScreenAspect() - 20.0f));
 +	const float x = 10.0f;
 +	const float y = 20.0f;
-+	CUIRect Panel = {x, y, 360.0f, 118.0f};
++	CUIRect Panel = {x, y, PanelWidth, 38.0f + ActiveBots * 25.0f};
 +	Panel.Draw(ColorRGBA(0.02f, 0.02f, 0.03f, 0.78f), IGraphics::CORNER_ALL, 5.0f);
 +
 +	TextRender()->Text(x + 8.0f, y + 7.0f, 14.0f, "Локальний бот — налагодження");
++	int Line = 0;
 +	for(int Conn = IClient::CONN_DUMMY; Conn <= IClient::CONN_DUMMY_3; ++Conn)
 +	{
 +		const CBotAgent &Agent = m_aAgents[Conn];
@@ -1581,13 +1695,19 @@ index 0000000..1b870db
 +			str_format(aLine, sizeof(aLine), "Bot %d: %s%s%s%s | no target — %s", Conn, pDirection,
 +				Agent.m_DebugJump ? ", jump" : "", Agent.m_DebugHook ? ", hook" : "", Agent.m_DebugHammer ? ", hammer" : "", pReason);
 +		}
-+		TextRender()->Text(x + 8.0f, y + 30.0f + (Conn - 1) * 25.0f, 12.0f, aLine);
++		CTextCursor Cursor;
++		Cursor.SetPosition(vec2(x + 8.0f, y + 30.0f + Line++ * 25.0f));
++		Cursor.m_FontSize = 12.0f;
++		Cursor.m_Flags |= TEXTFLAG_ELLIPSIS_AT_END;
++		Cursor.m_LineWidth = PanelWidth - 16.0f;
++		TextRender()->TextEx(&Cursor, aLine);
 +	}
 +}
 +
 +void CLocalBot::OpenMenu()
 +{
 +	m_MenuOpen = true;
++	GameClient()->m_Controls.ResetInput(g_Config.m_ClDummy);
 +	m_Click = false;
 +	m_Blocked = false;
 +	// the finger that opened the menu must not count as a click
@@ -1706,15 +1826,18 @@ index 479b8bc..26e960a 100644
  		SETTINGS_LENGTH,
  	};
 diff --git a/src/game/client/components/menus_ingame.cpp b/src/game/client/components/menus_ingame.cpp
-index b22a530..0d7e61d 100644
+index b22a530..1988601 100644
 --- a/src/game/client/components/menus_ingame.cpp
 +++ b/src/game/client/components/menus_ingame.cpp
-@@ -56,6 +56,15 @@ void CMenus::RenderGame(CUIRect MainView)
+@@ -56,6 +56,18 @@ void CMenus::RenderGame(CUIRect MainView)
  		ButtonBars.HSplitTop(25.0f, &ButtonBar2, &ButtonBars);
  	}
  
-+	// practice bot menu, mainly for touch devices without a right shift key
-+	CUIRect BotButton = {10.0f, Ui()->Screen()->h - 50.0f, 160.0f, 40.0f};
++	CUIRect BotButtonArea;
++	MainView.HSplitBottom(50.0f, &MainView, &BotButtonArea);
++	BotButtonArea.Margin(5.0f, &BotButtonArea);
++	CUIRect BotButton;
++	BotButtonArea.VSplitLeft(std::min(160.0f, BotButtonArea.w), &BotButton, nullptr);
 +	static CButtonContainer s_LocalBotButton;
 +	if(DoButton_Menu(&s_LocalBotButton, "Бот (меню)", 0, &BotButton))
 +	{
@@ -1726,7 +1849,7 @@ index b22a530..0d7e61d 100644
  	static CButtonContainer s_DisconnectButton;
  	if(DoButton_Menu(&s_DisconnectButton, Localize("Disconnect"), 0, &Button))
 diff --git a/src/game/client/components/menus_settings.cpp b/src/game/client/components/menus_settings.cpp
-index 1efc771..44795c9 100644
+index 1efc771..2f8cb70 100644
 --- a/src/game/client/components/menus_settings.cpp
 +++ b/src/game/client/components/menus_settings.cpp
 @@ -51,7 +51,9 @@ void CMenus::RenderSettings(CUIRect MainView)
@@ -1757,7 +1880,7 @@ index 1efc771..44795c9 100644
  	else
  	{
  		dbg_assert_failed("ui_settings_page invalid");
-@@ -156,6 +168,141 @@ void CMenus::RenderSettings(CUIRect MainView)
+@@ -156,6 +168,152 @@ void CMenus::RenderSettings(CUIRect MainView)
  	}
  }
  
@@ -1777,6 +1900,7 @@ index 1efc771..44795c9 100644
 +	CUIRect Status;
 +	CUIRect Actions;
 +	Row.VSplitMid(&Status, &Actions, 5.0f);
++	static int s_PreviousDummyCount = g_Config.m_ClLocalBotCount;
 +	char aDummyCount[64];
 +	str_format(aDummyCount, sizeof(aDummyCount), "Кількість dummy: %d / 3", g_Config.m_ClLocalBotCount);
 +	Ui()->DoLabel(&Status, aDummyCount, 12.0f, TEXTALIGN_ML);
@@ -1788,16 +1912,26 @@ index 1efc771..44795c9 100644
 +	{
 +		g_Config.m_ClLocalBotCount++;
 +		Client()->DummyConnectCount(g_Config.m_ClLocalBotCount);
++		s_PreviousDummyCount = g_Config.m_ClLocalBotCount;
 +	}
 +	static CButtonContainer s_RemoveDummyButton;
 +	if(DoButton_Menu(&s_RemoveDummyButton, "Прибрати", 0, &RemoveDummy) && g_Config.m_ClLocalBotCount > 0)
 +	{
 +		g_Config.m_ClLocalBotCount--;
 +		Client()->DummyDisconnectCount(g_Config.m_ClLocalBotCount);
++		s_PreviousDummyCount = g_Config.m_ClLocalBotCount;
 +	}
 +
 +	NextRow();
 +	Ui()->DoScrollbarOption(&g_Config.m_ClLocalBotCount, &g_Config.m_ClLocalBotCount, &Row, "Кількість dummy ботів", 0, 3);
++	if(g_Config.m_ClLocalBotCount != s_PreviousDummyCount)
++	{
++		if(g_Config.m_ClLocalBotCount < s_PreviousDummyCount)
++			Client()->DummyDisconnectCount(g_Config.m_ClLocalBotCount);
++		else
++			Client()->DummyConnectCount(g_Config.m_ClLocalBotCount);
++		s_PreviousDummyCount = g_Config.m_ClLocalBotCount;
++	}
 +
 +	NextRow();
 +	CUIRect AutoConnectRow;
@@ -2045,17 +2179,17 @@ index dc7e32d..968c3f1 100644
  {
  	if(!Client()->IsSixup())
 diff --git a/src/game/client/gameclient.h b/src/game/client/gameclient.h
-index 2c9bf04..7c84a59 100644
+index 2c9bf04..97ce7b9 100644
 --- a/src/game/client/gameclient.h
 +++ b/src/game/client/gameclient.h
-@@ -36,6 +36,7 @@
- #include "components/chat.h"
- #include "components/console.h"
- #include "components/controls.h"
+@@ -49,6 +49,7 @@
+ #include "components/infomessages.h"
+ #include "components/items.h"
+ #include "components/key_binder.h"
 +#include "components/local_bot.h"
- #include "components/countryflags.h"
- #include "components/damageind.h"
- #include "components/debughud.h"
+ #include "components/local_server.h"
+ #include "components/mapimages.h"
+ #include "components/maplayers.h"
 @@ -170,6 +171,7 @@ public:
  	CImportantAlert m_ImportantAlert;
  	CDebugHud m_DebugHud;
@@ -2112,7 +2246,7 @@ index 2c9bf04..7c84a59 100644
  	bool GotWantedSkin7(bool Dummy);
  	void SendInfo(bool Start);
  	void SendDummyInfo(bool Start) override;
-+	void SendDummyInfoFor(int Conn);
++	void SendDummyInfoFor(int Conn) override;
  	void SendKill() const;
 +	void SendKill(int Conn) const;
  	void SendReadyChange7(); // NOLINT(readability-make-member-function-const)
@@ -2164,10 +2298,10 @@ index 4e4f162..ffddfaf 100644
  		{
 diff --git a/src/game/advanced_bot_ai.cpp b/src/game/advanced_bot_ai.cpp
 new file mode 100644
-index 0000000..67ef6b2
+index 0000000..560c499
 --- /dev/null
 +++ b/src/game/advanced_bot_ai.cpp
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,332 @@
 +#include "advanced_bot_ai.h"
 +
 +#include <game/collision.h>
@@ -2259,7 +2393,9 @@ index 0000000..67ef6b2
 +{
 +	if(Tick < m_LastTick)
 +		Reset();
-+	const CBotChoice Choice = ChooseTarget(Teamwork ? Mode : BOTMODE_BLOCK, pCandidates, NumCandidates,
++	const bool CombinedMode = Mode == BOTMODE_BLOCK_HELP || Mode == BOTMODE_MIXED;
++	const int TargetMode = CombinedMode && !Teamwork ? BOTMODE_BLOCK : Mode;
++	const CBotChoice Choice = ChooseTarget(TargetMode, pCandidates, NumCandidates,
 +		View.m_pSelf->m_Pos, Params.m_FollowDistance);
 +
 +	// Keep the current objective unless a rescuer target becomes frozen or disappears.
@@ -2294,23 +2430,38 @@ index 0000000..67ef6b2
 +		else
 +			m_StuckTicks = 0;
 +		m_LastPosition = View.m_pSelf->m_Pos;
-+		if(m_PendingTick >= 0 && Tick >= m_PendingTick)
++		int PendingWrite = 0;
++		for(int i = 0; i < m_NumPendingActions; ++i)
 +		{
-+			m_Action = m_PendingAction;
-+			m_PendingTick = -1;
++			if(m_aPendingActions[i].m_ApplyTick <= Tick)
++				m_Action = m_aPendingActions[i].m_Action;
++			else
++				m_aPendingActions[PendingWrite++] = m_aPendingActions[i];
 +		}
-+		if(m_PendingTick < 0 && Tick >= m_NextThink)
++		m_NumPendingActions = PendingWrite;
++		if(Tick >= m_NextThink)
 +		{
 +			CBotParams BoundedParams = Params;
 +			BoundedParams.m_Depth = std::clamp(BoundedParams.m_Depth, 5, 50);
 +			BoundedParams.m_Population = std::clamp(BoundedParams.m_Population, 24, 72);
-+			m_PendingAction = Plan(Objective, BoundedParams, BoundedParams.m_Depth);
++			const int DelayTicks = std::clamp(Params.m_ReactionMs, 0, 500) * TICKS_PER_SECOND / 1000;
++			const CAction NewAction = Plan(Objective, BoundedParams, BoundedParams.m_Depth, DelayTicks);
 +			m_NextThink = Tick + std::max(1, Params.m_Replan);
-+			const int DelayTicks = std::max(0, Params.m_ReactionMs) * TICKS_PER_SECOND / 1000;
 +			if(DelayTicks == 0)
-+				m_Action = m_PendingAction;
++			{
++				m_Action = NewAction;
++				m_NumPendingActions = 0;
++			}
 +			else
-+				m_PendingTick = Tick + DelayTicks;
++			{
++				if(m_NumPendingActions == MAX_PENDING_ACTIONS)
++				{
++					for(int i = 1; i < m_NumPendingActions; ++i)
++						m_aPendingActions[i - 1] = m_aPendingActions[i];
++					--m_NumPendingActions;
++				}
++				m_aPendingActions[m_NumPendingActions++] = {Tick + DelayTicks, NewAction};
++			}
 +		}
 +	}
 +
@@ -2337,44 +2488,69 @@ index 0000000..67ef6b2
 +		pInput->m_TargetX = 1;
 +}
 +
-+CAdvancedBotAI::CAction CAdvancedBotAI::Plan(const CBotView &View, const CBotParams &Params, int Depth) const
++CAdvancedBotAI::CAction CAdvancedBotAI::Plan(const CBotView &View, const CBotParams &Params, int Depth, int DelayTicks) const
 +{
-+	const vec2 TargetAim = View.m_pTarget ? View.m_pTarget->m_Pos - View.m_pSelf->m_Pos : vec2(1.0f, 0.0f);
++	vec2 TargetDir(1.0f, 0.0f);
++	if(View.m_pTarget)
++	{
++		const vec2 Delta = View.m_pTarget->m_Pos - View.m_pSelf->m_Pos;
++		if(length(Delta) > 0.001f)
++			TargetDir = normalize(Delta);
++	}
 +	const std::array<vec2, 9> aAimDirections = {
-+		normalize(TargetAim), normalize(vec2(0.0f, -1.0f)), normalize(vec2(1.0f, -1.0f)),
++		TargetDir, normalize(vec2(0.0f, -1.0f)), normalize(vec2(1.0f, -1.0f)),
 +		normalize(vec2(-1.0f, -1.0f)), normalize(vec2(1.0f, 0.0f)), normalize(vec2(-1.0f, 0.0f)),
 +		normalize(vec2(1.0f, 1.0f)), normalize(vec2(-1.0f, 1.0f)), normalize(vec2(0.0f, 1.0f))};
 +	CAction Best;
 +	float BestScore = -1.0e9f;
 +	int Simulations = 0;
 +	const int MaxSimulations = std::max(24, std::min(72, Params.m_Population));
-+	for(int Aim = 0; Aim < (Params.m_Hook ? static_cast<int>(aAimDirections.size()) : 1); ++Aim)
-+		for(int Direction = -1; Direction <= 1; ++Direction)
-+			for(int Jump = 0; Jump <= 1; ++Jump)
-+				for(int Hook = 0; Hook <= (Params.m_Hook ? 1 : 0); ++Hook)
-+				{
-+					if(Simulations++ >= MaxSimulations)
-+						return Best;
-+					CAction Action;
-+					Action.m_Direction = Direction;
-+					Action.m_Jump = Jump;
-+					Action.m_Hook = Hook != 0;
-+					Action.m_Aim = aAimDirections[Aim] * 200.0f;
-+					const float Score = Simulate(View, Params, Action, Depth);
-+					if(Score > BestScore)
-+					{
-+						BestScore = Score;
-+						Best = Action;
-+					}
-+				}
++	const auto Try = [&](const CAction &Action) {
++		const float Score = Simulate(View, Params, Action, Depth, DelayTicks);
++		++Simulations;
++		if(Score > BestScore)
++		{
++			BestScore = Score;
++			Best = Action;
++		}
++	};
++	for(int Direction = -1; Direction <= 1; ++Direction)
++		for(int Jump = 0; Jump <= 1; ++Jump)
++		{
++			CAction Action;
++			Action.m_Direction = Direction;
++			Action.m_Jump = Jump;
++			Action.m_Aim = aAimDirections[0] * 200.0f;
++			Try(Action);
++		}
++	if(!Params.m_Hook)
++		return Best;
++
++	for(int Direction = -1; Direction <= 1; ++Direction)
++		for(int Jump = 0; Jump <= 1; ++Jump)
++			for(int Aim = 0; Aim < static_cast<int>(aAimDirections.size()); ++Aim)
++			{
++				if(Simulations >= MaxSimulations)
++					return Best;
++				CAction Action;
++				Action.m_Direction = Direction;
++				Action.m_Jump = Jump;
++				Action.m_Hook = true;
++				Action.m_Aim = aAimDirections[Aim] * 200.0f;
++				Try(Action);
++			}
 +	return Best;
 +}
 +
-+float CAdvancedBotAI::Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth) const
++float CAdvancedBotAI::Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth, int DelayTicks) const
 +{
++	const bool StartedInDanger = CBotBrain::IsDanger(View.m_pCollision, View.m_pSelf->m_Pos);
++	bool EscapedDanger = false;
++	int EscapeTick = -1;
 +	CWorldCore World;
 +	std::fill(std::begin(World.m_apCharacters), std::end(World.m_apCharacters), nullptr);
 +	CCharacterCore Me = *View.m_pSelf;
++	Me.m_Tuning = View.m_pSelf->m_Tuning;
 +	Me.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
 +	World.m_apCharacters[View.m_SelfId] = &Me;
 +	CCharacterCore Target;
@@ -2382,18 +2558,22 @@ index 0000000..67ef6b2
 +	if(HasTarget)
 +	{
 +		Target = *View.m_pTarget;
++		Target.m_Tuning = View.m_pTarget->m_Tuning;
 +		Target.SetCoreWorld(&World, View.m_pCollision, View.m_pTeams);
 +		World.m_apCharacters[View.m_TargetId] = &Target;
 +	}
 +
 +	const vec2 Start = Me.m_Pos;
-+	for(int Tick = 0; Tick < Depth; ++Tick)
++	for(int Tick = 0; Tick < DelayTicks + Depth; ++Tick)
 +	{
-+		Me.m_Input.m_Direction = Action.m_Direction;
-+		Me.m_Input.m_Jump = Action.m_Jump;
-+		Me.m_Input.m_Hook = Action.m_Hook;
-+		Me.m_Input.m_TargetX = static_cast<int>(Action.m_Aim.x);
-+		Me.m_Input.m_TargetY = static_cast<int>(Action.m_Aim.y);
++		const CAction &Now = Tick < DelayTicks ? m_Action : Action;
++		Me.m_Input.m_Direction = Now.m_Direction;
++		Me.m_Input.m_Jump = Now.m_Jump;
++		Me.m_Input.m_Hook = Now.m_Hook;
++		Me.m_Input.m_TargetX = static_cast<int>(Now.m_Aim.x);
++		Me.m_Input.m_TargetY = static_cast<int>(Now.m_Aim.y);
++		if(Me.m_Input.m_TargetX == 0 && Me.m_Input.m_TargetY == 0)
++			Me.m_Input.m_TargetX = 1;
 +		Me.Tick(true, false);
 +		if(HasTarget)
 +			Target.Tick(false, false);
@@ -2407,11 +2587,22 @@ index 0000000..67ef6b2
 +			Target.Move();
 +			Target.Quantize();
 +		}
-+		if(CBotBrain::IsDanger(View.m_pCollision, Me.m_Pos))
-+			return -100000.0f + Tick;
++		const bool InDanger = CBotBrain::IsDanger(View.m_pCollision, Me.m_Pos);
++		if(InDanger && (!StartedInDanger || EscapedDanger))
++			return -100000.0f * Params.m_Safety + Tick;
++		if(StartedInDanger && !InDanger && !EscapedDanger)
++		{
++			EscapedDanger = true;
++			EscapeTick = Tick;
++		}
 +	}
 +
-+	float Score = HazardDistance(View.m_pCollision, Me.m_Pos) * 4.0f;
++	float Score = HazardDistance(View.m_pCollision, Me.m_Pos) * 4.0f * Params.m_Safety;
++	if(StartedInDanger)
++	{
++		Score += distance(Start, Me.m_Pos) * 10.0f * Params.m_Safety;
++		Score += EscapedDanger ? 100000.0f * Params.m_Safety - EscapeTick : -100000.0f * Params.m_Safety;
++	}
 +	if(m_StuckTicks > 10)
 +		Score += distance(Start, Me.m_Pos) * 2.0f;
 +	if(HasTarget)
@@ -2445,14 +2636,16 @@ index 0000000..67ef6b2
 +}
 diff --git a/src/game/advanced_bot_ai.h b/src/game/advanced_bot_ai.h
 new file mode 100644
-index 0000000..9f6e4b8
+index 0000000..8765b92
 --- /dev/null
 +++ b/src/game/advanced_bot_ai.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,47 @@
 +#ifndef GAME_ADVANCED_BOT_AI_H
 +#define GAME_ADVANCED_BOT_AI_H
 +
 +#include <game/bot_brain.h>
++
++#include <array>
 +
 +class CAdvancedBotAI
 +{
@@ -2471,19 +2664,26 @@ index 0000000..9f6e4b8
 +		vec2 m_Aim = vec2(1.0f, 0.0f);
 +	};
 +
++	struct CPendingAction
++	{
++		int m_ApplyTick = -1;
++		CAction m_Action;
++	};
++
++	static constexpr int MAX_PENDING_ACTIONS = 32;
 +	CAction m_Action;
-+	CAction m_PendingAction;
++	std::array<CPendingAction, MAX_PENDING_ACTIONS> m_aPendingActions;
++	int m_NumPendingActions = 0;
 +	int m_LastTick = -1;
 +	int m_NextThink = 0;
-+	int m_PendingTick = -1;
 +	int m_TargetId = -1;
 +	int m_StuckTicks = 0;
 +	vec2 m_LastPosition;
 +	int m_LastHammerTick = -100;
 +
 +	CBotChoice ChooseTarget(int Mode, const CBotCandidate *pCandidates, int Num, vec2 SelfPos, float FollowDistance) const;
-+	CAction Plan(const CBotView &View, const CBotParams &Params, int Depth) const;
-+	float Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth) const;
++	CAction Plan(const CBotView &View, const CBotParams &Params, int Depth, int DelayTicks) const;
++	float Simulate(const CBotView &View, const CBotParams &Params, const CAction &Action, int Depth, int DelayTicks) const;
 +};
 +
 +#endif
